@@ -40,6 +40,12 @@ public class LlmPrice {
   /// A million prompt tokens WRITTEN to the cache — a little more than `Input` on providers that charge for it.
   /// Null: the same as `Input`.
   public decimal? CacheWrite;
+  /// A THOUSAND uses of the provider's web search (`LlmServerToolKind.WebSearch`), in US dollars — beside the tokens
+  /// the results add to the prompt. 0: free.
+  public decimal WebSearch = 0;
+  /// A thousand uses of its web fetch (`LlmServerToolKind.WebFetch`), in US dollars. 0: free — the pages it reads are
+  /// priced as prompt tokens.
+  public decimal WebFetch = 0;
 }
 
 /// One model the app has credentials for.
@@ -70,7 +76,8 @@ public class LlmModel {
   public string ProviderModel() { return Model; }
   public LlmPricePoint DeclaredPrice() {
     return new LlmPricePoint { Input = Price.Input, Output = Price.Output,
-                               CacheRead = Price.CacheRead ?? Price.Input, CacheWrite = Price.CacheWrite ?? Price.Input };
+                               CacheRead = Price.CacheRead ?? Price.Input, CacheWrite = Price.CacheWrite ?? Price.Input,
+                               WebSearch = Price.WebSearch, WebFetch = Price.WebFetch };
   }
   public bool Chats() { return Client != null; }
   public bool Decides() { return Decider != null; }
@@ -150,4 +157,15 @@ public class LlmSetup {
   /// call to the provider's host unless the organisation leaves that host to its provider kit. Off, until the
   /// organisation locks it on.
   [OrgPolicy(OrgPolicyMode.Lock, Name = "Model tools only through agents", Area = OrgPolicyArea.Agents)] public bool ToolsOnlyThroughAgents = false;
+  /// ⭐ WHETHER A MODEL MAY USE ITS PROVIDER'S OWN WEB TOOLS — web search, web fetch (`LlmRequest.ServerTools`). An
+  /// organisation's lock: the provider reaches the web for the app, so it is outbound access the organisation governs.
+  /// Off, a request that offers one is refused before anything is sent (`PolicyRefused`, key
+  /// `Osysharp.Llm.LlmSetup.ProviderWebTools`). On, until the organisation locks it off.
+  [OrgPolicy(OrgPolicyMode.Lock, Name = "Model web search and fetch", Area = OrgPolicyArea.Models)] public bool ProviderWebTools = true;
+  /// ⭐ THE DOMAINS A PROVIDER'S WEB TOOLS MAY REACH — an organisation's lock. Entries are separated by commas or white
+  /// space; each a domain (`example.com`, which covers its subdomains), optionally with a path (`example.com/docs`).
+  /// Empty: any domain. Set, every web tool is sent with `allowed_domains` inside it: an app's own `AllowedDomains`
+  /// narrow it, and the app can never widen it — a request whose tools would be left with no domain is refused
+  /// (`PolicyRefused`, key `Osysharp.Llm.LlmSetup.ProviderWebDomains`).
+  [OrgPolicy(OrgPolicyMode.Lock, Name = "Domains model web tools may reach", Area = OrgPolicyArea.Models)] public string ProviderWebDomains = "";
 }

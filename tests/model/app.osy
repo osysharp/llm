@@ -370,3 +370,69 @@ string StreamedDrawerOrRefusal(bool withTool) {
     return words;
   } catch (Exception e) { return e.Type + "|" + e.Message; }
 }
+
+// ── the provider's own web tools (PLATFORM-899) ───────────────────────────────────────────────────────────────────────
+
+/// A request that offers the provider's own web search — limited to `domains` when any are named.
+LlmRequest SeasonRequest(List<string> domains) {
+  var request = RequestOf("When should these beans be sown this year?");
+  request.ServerTools.Add(new LlmServerTool { Kind = LlmServerToolKind.WebSearch, MaxUses = 2, AllowedDomains = domains });
+  return request;
+}
+
+/// The bank looks something up through the provider's web search, and says what came back or what was refused.
+[SuppressWarning("observability-catch-without-log")]
+string SeasonAnswerOrRefusal(List<string> domains) {
+  try { return (await Llm.Complete(SeasonRequest(domains), new LlmCall())).Text(); }
+  catch (Exception e) { return e.Type + "|" + e.Message; }
+}
+
+/// The bank's search with domains it never wants reached, and what came back or the kind of refusal.
+[SuppressWarning("observability-catch-without-log")]
+string SeasonBlockingOrRefusal(List<string> blocked) {
+  var request = RequestOf("When should these beans be sown this year?");
+  request.ServerTools.Add(new LlmServerTool { Kind = LlmServerToolKind.WebSearch, MaxUses = 2, BlockedDomains = blocked });
+  try { return (await Llm.Complete(request, new LlmCall())).Text(); }
+  catch (Exception e) { return e.Type; }
+}
+
+/// Any request the bank makes: the answer, or the kind of refusal.
+[SuppressWarning("observability-catch-without-log")]
+string AnswerOrRefusalOf(LlmRequest request) {
+  try { return (await Llm.Complete(request, new LlmCall())).Text(); }
+  catch (Exception e) { return e.Type; }
+}
+
+/// The same, streamed.
+[SuppressWarning("observability-catch-without-log")]
+string StreamedOrRefusalOf(LlmRequest request) {
+  try {
+    var words = "";
+    await foreach (var e in Llm.Stream(request, new LlmCall())) {
+      if (e.Kind == LlmStreamEventKind.TextDelta) { words = words + (e.Delta ?? ""); }
+    }
+    return words;
+  } catch (Exception e) { return e.Type; }
+}
+
+/// A question asked again after the model's own turn, whose block (as the provider made it, `made`) goes back.
+LlmRequest AfterTheModelsTurn(LlmBlockKind kind, string made) {
+  var request = RequestOf("Which beans does the bank hold?");
+  request.Messages.Add(new LlmMessage { Role = "assistant", Content = [
+    new LlmContentBlock { Kind = kind, ProviderJson = made },
+    new LlmContentBlock { Kind = LlmBlockKind.Text, Text = "Runner beans." } ] });
+  request.Messages.Add(new LlmMessage { Role = "user", Content = [ new LlmContentBlock { Kind = LlmBlockKind.Text, Text = "And peas?" } ] });
+  return request;
+}
+
+/// The same, streamed.
+[SuppressWarning("observability-catch-without-log")]
+string StreamedSeasonOrRefusal(List<string> domains) {
+  try {
+    var words = "";
+    await foreach (var e in Llm.Stream(SeasonRequest(domains), new LlmCall())) {
+      if (e.Kind == LlmStreamEventKind.TextDelta) { words = words + (e.Delta ?? ""); }
+    }
+    return words;
+  } catch (Exception e) { return e.Type + "|" + e.Message; }
+}

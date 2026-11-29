@@ -69,6 +69,11 @@ public entity ModelCall {
   [Immutable] int OutputTokens = 0;
   [Immutable] int CacheReadTokens = 0;
   [Immutable] int CacheWriteTokens = 0;
+  /// How many times the provider's own web search and web fetch ran (`LlmRequest.ServerTools`), as it reported them.
+  [Immutable] int WebSearches = 0;
+  [Immutable] int WebFetches = 0;
+  /// The effort the call asked for (`LlmRequest.Effort`: `Low` … `Max`). "": none.
+  [Immutable, MaxLength(20)] string Effort = "";
   /// What it cost, in millionths of a US dollar, at the price in force when it was made.
   [Immutable] long CostMicros = 0;
   /// The price-book row it was priced from. Null: the price on the model's own declaration.
@@ -113,6 +118,9 @@ public entity ModelPrice {
   [Immutable, Min(0)] decimal Output = 0;
   [Immutable, Min(0)] decimal CacheRead = 0;
   [Immutable, Min(0)] decimal CacheWrite = 0;
+  /// US dollars per THOUSAND uses of the provider's web search, and of its web fetch.
+  [Immutable, Min(0)] decimal WebSearch = 0;
+  [Immutable, Min(0)] decimal WebFetch = 0;
 
   security {
     allow read when UsesModels || ReadsModelUsage || ManagesModelSpend;
@@ -122,14 +130,15 @@ public entity ModelPrice {
 }
 
 /// From `from` on (now, when null), a million tokens on `model` cost this many US dollars. Cached reads and writes
-/// cost what `input` does unless said. Earlier calls keep the price they were made at.
+/// cost what `input` does unless said; a thousand uses of the provider's web search (`webSearch`) and web fetch
+/// (`webFetch`) cost nothing unless said. Earlier calls keep the price they were made at.
 [Server, Authorize(ManagesModelSpend)]
 public void SetModelPrice(string model, decimal input, decimal output, decimal? cacheRead = null, decimal? cacheWrite = null,
-                          DateTime? from = null) {
+                          DateTime? from = null, decimal webSearch = 0, decimal webFetch = 0) {
   if (model.Trim() == "") { throw new ValidationException("Name the model the price is for — the app's own name for it."); }
   new ModelPrice {
     Model = model, From = from ?? DateTime.UtcNow, Input = input, Output = output,
-    CacheRead = cacheRead ?? input, CacheWrite = cacheWrite ?? input,
+    CacheRead = cacheRead ?? input, CacheWrite = cacheWrite ?? input, WebSearch = webSearch, WebFetch = webFetch,
   };
 }
 
@@ -152,13 +161,16 @@ public class ModelCallOpening {
   /// When it was made — null: now, as the attempt ends; and the account it ran on (`ModelCall.Account`).
   public DateTime? At;
   public string Account = "";
+  /// The effort the request asked for (`ModelCall.Effort`).
+  public string Effort = "";
 }
 
 /// ⭐ WRITE ONE METER ROW — in a unit of work of its own, so the row for an attempt that failed is still there after
 /// the call it belonged to has failed, and a call made in the middle of other work commits none of that work.
 [Server, Authorize(UsesModels), CommitsAlone]
 internal void RecordModelCall(ModelCallOpening opening, ModelCallOutcome outcome, int inputTokens, int outputTokens,
-                              int cacheReadTokens, int cacheWriteTokens, long costMicros, int durationMs, string? problem) {
+                              int cacheReadTokens, int cacheWriteTokens, long costMicros, int durationMs, string? problem,
+                              int webSearches = 0, int webFetches = 0) {
   var price = opening.PriceRow == null ? null : ModelPrice.FirstOrDefault(p => p.Id == opening.PriceRow);
   new ModelCall {
     Call = opening.Call, Attempt = opening.Attempt, At = opening.At ?? DateTime.UtcNow, Kind = opening.Kind, Outcome = outcome,
@@ -167,7 +179,8 @@ internal void RecordModelCall(ModelCallOpening opening, ModelCallOutcome outcome
     Rejected = opening.RejectedJson == "" ? null : opening.RejectedJson,
     Requester = opening.Requester, Scopes = opening.Scopes, Purpose = Clip(opening.Purpose, 200), Account = opening.Account,
     InputTokens = inputTokens, OutputTokens = outputTokens, CacheReadTokens = cacheReadTokens,
-    CacheWriteTokens = cacheWriteTokens, CostMicros = costMicros, Price = price,
+    CacheWriteTokens = cacheWriteTokens, WebSearches = webSearches, WebFetches = webFetches, Effort = opening.Effort,
+    CostMicros = costMicros, Price = price,
     ReservedMicros = opening.ReservedMicros, DurationMs = durationMs,
     Problem = problem == null ? null : Clip(problem!, 2000),
   };

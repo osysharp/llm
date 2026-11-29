@@ -280,6 +280,9 @@ public int EstimateTokens(LlmRequest request) {
   foreach (var m in request.Messages) {
     foreach (var b in m.Content) {
       chars = chars + (b.Text ?? "").Length + (b.InputJson ?? "").Length + (b.ResultJson ?? "").Length;
+      // What a provider made and the caller hands back — a search's results, the sources a text cites, the model's
+      // thinking — is prompt too, often the most of it.
+      chars = chars + (b.ProviderJson ?? "").Length + (b.CitationsJson ?? "").Length;
       // An image is priced by its size, not its bytes; a flat allowance keeps the estimate from reading as zero.
       if (b.Kind == LlmBlockKind.Image) { chars = chars + 6000; }
       // A PDF is read page by page, as text and as a picture of each page: the same flat allowance, and a token for
@@ -368,6 +371,9 @@ public class LlmPricePoint {
   public decimal Output = 0;
   public decimal CacheRead = 0;
   public decimal CacheWrite = 0;
+  /// What a thousand uses of the provider's web search, and of its web fetch, cost.
+  public decimal WebSearch = 0;
+  public decimal WebFetch = 0;
   /// The `ModelPrice` row, or null when the price is the one on the model's own declaration.
   public Guid? Row;
 }
@@ -381,7 +387,8 @@ public LlmPricePoint PriceOf(string model) { return PriceAt(model, DateTime.UtcN
 public LlmPricePoint PriceAt(string model, DateTime at) {
   var row = ModelPrice.Where(p => p.Model == model && p.From <= at).OrderByDescending(p => p.From).FirstOrDefault();
   if (row != null) {
-    return new LlmPricePoint { Input = row.Input, Output = row.Output, CacheRead = row.CacheRead, CacheWrite = row.CacheWrite, Row = row.Id };
+    return new LlmPricePoint { Input = row.Input, Output = row.Output, CacheRead = row.CacheRead, CacheWrite = row.CacheWrite,
+                               WebSearch = row.WebSearch, WebFetch = row.WebFetch, Row = row.Id };
   }
   foreach (var m in App.Setting<LlmSetup>().Models) {
     if (m.NameOf() == model) { return m.DeclaredPrice(); }
@@ -390,10 +397,13 @@ public LlmPricePoint PriceAt(string model, DateTime at) {
 }
 
 /// What some tokens cost at a price, in millionths of a dollar, rounded UP — a price per million tokens in dollars is
-/// a price per token in millionths.
-public long CostMicros(LlmPricePoint price, int inputTokens, int outputTokens, int cacheReadTokens, int cacheWriteTokens) {
+/// a price per token in millionths. With the uses of the provider's own web tools beside them: a price per thousand
+/// uses in dollars is a thousand millionths a use for each dollar.
+public long CostMicros(LlmPricePoint price, int inputTokens, int outputTokens, int cacheReadTokens, int cacheWriteTokens,
+                       int webSearches = 0, int webFetches = 0) {
   var cost = inputTokens * price.Input + outputTokens * price.Output
-           + cacheReadTokens * price.CacheRead + cacheWriteTokens * price.CacheWrite;
+           + cacheReadTokens * price.CacheRead + cacheWriteTokens * price.CacheWrite
+           + webSearches * price.WebSearch * 1000 + webFetches * price.WebFetch * 1000;
   return (long)Math.Ceiling(cost);
 }
 
@@ -418,6 +428,55 @@ class LlmWalk {
   /// The prompt of the candidate being admitted, as the kit counts it from the request it will send — counted after the
   /// router ran, never read off the facts the router was handed (ORGPOL OP-FP2b).
   public int PromptTokens = 0;
+  /// The most uses of the provider's web search and web fetch the request allows (`LlmServerTool.MaxUses`, summed) —
+  /// what is reserved for them against the budgets.
+  public int MostWebSearches = 0;
+  public int MostWebFetches = 0;
+  /// The effort the request asked for (`LlmRequest.Effort`), as the meter row keeps it. "": none.
+  public string Effort = "";
+  /// How many times the provider may continue a turn it paused (`pause_turn`): the kit's own most
+  /// (`MostProviderContinuations`) when the request offers the provider's tools, else none.
+  public int Continuations = 0;
+  /// The tokens the provider's tools may add to the prompt (`ProviderToolUseTokens` for each use allowed).
+  public int UseTokens = 0;
+}
+
+/// ⛔ THE KIT'S OWN MOST, which no app setting or client field raises: how many times a provider may continue a turn it
+/// paused (`pause_turn`). Each continuation is another round — the whole prompt sent again with what was said so far,
+/// and a new output bound — so the reservation is made for every round allowed (`ReservedInputTokens`), and a provider
+/// stops before a round that would pass what is held (`LlmRequest.TokensReserved`).
+internal int MostProviderContinuations() { return 2; }
+
+/// What one use of the provider's own tool is reserved as in prompt tokens: a search's results, a page read. The
+/// provider's own count is what the call is charged; this only keeps a reservation from reading them as free.
+internal int ProviderToolUseTokens(LlmServerToolKind kind) { return kind == LlmServerToolKind.WebSearch ? 2000 : 5000; }
+
+/// A walk for `request`: a new call's id, with what its meter rows and its reservation read from the request.
+LlmWalk WalkFor(LlmRequest request) {
+  var walk = new LlmWalk { Call = Guid.NewGuid() };
+  foreach (var tool in request.ServerTools) {
+    if (tool.Kind == LlmServerToolKind.WebSearch) { walk.MostWebSearches = walk.MostWebSearches + tool.MaxUses; }
+    else { walk.MostWebFetches = walk.MostWebFetches + tool.MaxUses; }
+    walk.UseTokens = walk.UseTokens + tool.MaxUses * ProviderToolUseTokens(tool.Kind);
+  }
+  walk.Continuations = request.ServerTools.Count > 0 ? MostProviderContinuations() : 0;
+  walk.Effort = request.Effort == null ? "" : request.Effort!.ToString();
+  return walk;
+}
+
+/// ⭐ THE PROMPT TOKENS A CALL IS RESERVED FOR, every round allowed: each round sends the prompt (with what the
+/// provider's tools may add) again, and every round after the first carries what the earlier ones said. One round and no
+/// tools: the prompt.
+int ReservedInputTokens(LlmWalk walk, int outTokens) {
+  var k = walk.Continuations;
+  var prompt = (walk.PromptTokens > 0 ? walk.PromptTokens : 0) + walk.UseTokens;
+  var answer = outTokens > 1 ? outTokens : 1;
+  return (k + 1) * prompt + k * (k + 1) / 2 * (answer + walk.UseTokens);
+}
+
+/// The answer tokens a call is reserved for: the output bound, once for every round allowed.
+int ReservedOutputTokens(LlmWalk walk, int outTokens) {
+  return (walk.Continuations + 1) * (outTokens > 1 ? outTokens : 1);
 }
 
 /// Whether one candidate may be called, and the record its attempt is written from.
@@ -452,7 +511,15 @@ LlmRoutingDecision RouteOrRefuse(LlmTaskFacts facts) { return KeyedRouteOrRefuse
 internal LlmAdmission KeyedAdmit(LlmWalk walk, ModelCallKind kind, string name, LlmModel model, LlmTaskFacts facts,
                    LlmRoutingDecision route, LlmCall call, int outTokens, LlmKey? key) {
   var price = PriceOf(name);
-  var estimate = CostMicros(price, walk.PromptTokens > 0 ? walk.PromptTokens : 0, outTokens, 0, 0);
+  // The provider's own tools at the most uses the request allows: a search is priced, and held, before it is made.
+  var estimate = CostMicros(price, ReservedInputTokens(walk, outTokens), ReservedOutputTokens(walk, outTokens), 0, 0,
+                            walk.MostWebSearches, walk.MostWebFetches);
+  if (walk.MostWebSearches > 0 && price.WebSearch == 0 && (price.Input > 0 || price.Output > 0)) {
+    // A model priced for its tokens and not for its searches: the provider still charges for them, and the app's money
+    // budgets would not see it.
+    Log.Warning($"Model {name} is offered web search with no price for it (LlmPrice.WebSearch): the provider's search "
+      + "fees are not counted against this app's budgets. Set the price in the price book.");
+  }
   var scopes = KeyedScopesOf(call, name, key);
   var keyId = key == null ? "" : key!.IdOf();
   var admission = new LlmAdmission { Price = price };
@@ -461,7 +528,7 @@ internal LlmAdmission KeyedAdmit(LlmWalk walk, ModelCallKind kind, string name, 
     FallbackFrom = walk.FailedBefore, RouteRule = route.RuleId, FactsJson = JsonSerializer.Serialize(facts),
     RejectedJson = JsonSerializer.Serialize(route.Rejected), Requester = CurrentRequester(),
     Scopes = string.Join("\n", scopes), Purpose = call.Purpose, PriceRow = price.Row, ReservedMicros = estimate,
-    Account = keyId,
+    Account = keyId, Effort = walk.Effort,
   };
 
   // The organisation's floor (ORGPOL OP-FP2), judged here — after the app's router, for each candidate it ordered, in
@@ -529,8 +596,8 @@ LlmRoutingDecision StepDownOrStop(LlmWalk walk, LlmHoldResult refused, LlmTaskFa
 /// Answers the cost. `reported` is false when the provider's counts never came (a stream without its closing event):
 /// the month then keeps what was reserved for the call.
 long Served(LlmAdmission admission, int inputTokens, int outputTokens, int cacheReadTokens, int cacheWriteTokens,
-            DateTime started, string? note, bool reported = true) {
-  var cost = CostMicros(admission.Price, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens);
+            DateTime started, string? note, bool reported = true, int webSearches = 0, int webFetches = 0) {
+  var cost = CostMicros(admission.Price, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, webSearches, webFetches);
   // Every token the provider reported counts toward the month an organisation's ceiling is judged on (OP-FP2), held
   // or not — settled against what was reserved for it (OP-FP2b).
   var tokens = (long)inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens;
@@ -543,7 +610,7 @@ long Served(LlmAdmission admission, int inputTokens, int outputTokens, int cache
   // console's usage page shows an application's owner. A measurement, bounded by nothing.
   Ai.CountGeneration(inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens, cost);
   RecordModelCall(admission.Opening, ModelCallOutcome.Served, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens,
-    cost, MillisSince(started), note);
+    cost, MillisSince(started), note, webSearches, webFetches);
   return cost;
 }
 
@@ -576,11 +643,16 @@ void NoneServed(LlmWalk walk) {
 ///
 /// `Llm.Complete(request, call)` is this function. It is top-level so a test can answer for it whole:
 /// `CompleteWith.Stub((request, call) => new LlmResult { … });`.
+///
+/// Everything is judged on, and the provider is handed, the kit's own copy of the app's request (`SentCopyOf`).
 public LlmResult CompleteWith(LlmRequest request, LlmCall call) {
+  request = SentCopyOf(request);
   RequireToolsFromTheAgentsKit(request);
+  RequireProviderBlocksInTheModelsTurn(request);
+  RequireProviderWebToolsAllowed(request);
   RequireGeneration();
   var key = KeyFor(call);
-  var walk = new LlmWalk { Call = Guid.NewGuid() };
+  var walk = WalkFor(request);
   var maxOut = request.MaxTokens ?? 0;
   var facts = FactsOf(request, call, maxOut);
   var route = KeyedRouteOrRefuse(facts, key);
@@ -610,6 +682,8 @@ public LlmResult CompleteWith(LlmRequest request, LlmCall call) {
     try {
       request.Model = model.ProviderModel();
       request.MaxTokens = outTokens;
+      request.ContinuationsAllowed = walk.Continuations;
+      request.TokensReserved = ReservedInputTokens(walk, outTokens) + ReservedOutputTokens(walk, outTokens);
       response = EveryModelIsScripted() ? ScriptedAnswer(name, request) : ClientOn(model, key).Complete(request);
     } catch (ExternalServiceException e) {
       // The provider failed or refused (an outage, a rate limit, an overload): on to the router's next candidate —
@@ -622,7 +696,7 @@ public LlmResult CompleteWith(LlmRequest request, LlmCall call) {
     }
     if (response != null) {
       var cost = Served(admission, response!.InputTokens, response!.OutputTokens, response!.CacheReadTokens,
-                        response!.CacheCreationTokens, started, null);
+                        response!.CacheCreationTokens, started, null, true, response!.WebSearches, response!.WebFetches);
       return new LlmResult { Response = response!, Model = name, CostMicros = cost, Call = walk.Call,
                              Attempts = walk.Attempt + 1, RouteRule = route.RuleId };
     }

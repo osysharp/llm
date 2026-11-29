@@ -18,6 +18,15 @@ public enum LlmBlockKind {
   ToolResult,
   /// A document the model is asked to READ — a PDF. Uses `MediaType` (`application/pdf`) and `DataBase64`.
   Document,
+  /// The model using one of the PROVIDER's own tools (`LlmRequest.ServerTools`) — a web search, a web fetch — which the
+  /// provider runs itself. Uses `ToolUseId`, `ToolName`, `InputJson` and `ProviderJson`. Nothing for the app to run.
+  ServerToolUse,
+  /// What the provider's own tool found. Uses `ToolUseId`, `ToolName` (the provider's kind of result, as
+  /// `web_search_tool_result`) and `ProviderJson`.
+  ServerToolResult,
+  /// ⚑ OPAQUE: the model's thinking, as the provider hands it back — sealed with its signature. Uses `ProviderJson`, and
+  /// `Text` when the provider shows a summary (often empty). Never edited; sent back as it came.
+  Thinking,
 }
 
 /// One block of a message.
@@ -44,6 +53,16 @@ public class LlmContentBlock {
   /// `ToolResult`: what running it produced, as JSON, and whether that was a failure.
   public string? ResultJson;
   public bool IsError = false;
+
+  /// `Text`: the sources the words cite, as the provider's own JSON array — kept, and sent back with the text. Null:
+  /// none.
+  public string? CitationsJson;
+  /// `ServerToolUse`, `ServerToolResult` and `Thinking`: the block exactly as the provider made it, as its JSON.
+  ///
+  /// ⛔ SENT BACK AS IT CAME, in the next round of the same answer. The provider checks it: a thinking block's
+  /// signature, a search result's encrypted content. A changed byte is a request the provider refuses, so nothing
+  /// reads this to rewrite it — copy the block whole (`response.Content` into the next assistant message).
+  public string? ProviderJson;
 }
 
 /// One message in the conversation. `Role` is "user" or "assistant" — the two every provider agrees on.
@@ -91,6 +110,49 @@ public enum LlmToolChoice {
   Named,
 }
 
+/// Which of the provider's own tools a request offers the model.
+public enum LlmServerToolKind {
+  /// Search the web. The model reads the results, and its text cites them.
+  WebSearch,
+  /// Read a page whose address is already in the conversation.
+  WebFetch,
+}
+
+/// ⭐ ONE OF THE PROVIDER'S OWN TOOLS, offered to the model for this request. The provider runs it, not the app: the
+/// model searches or reads the web and answers in the same turn.
+///
+///     request.ServerTools.Add(new LlmServerTool { Kind = LlmServerToolKind.WebSearch, MaxUses = 3,
+///                                                 AllowedDomains = ["docs.example.com"] });
+///
+/// ⛔ IT IS OUTBOUND ACCESS DONE FOR THE APP, so the organization's policy governs it: an organization can forbid it
+/// (`LlmSetup.ProviderWebTools`), and the domains it may reach are held to the organization's list
+/// (`LlmSetup.ProviderWebDomains`) — the app can narrow that list, never widen it.
+///
+/// ⛔ EVERY USE IS PRICED AND HELD. `MaxUses` is always sent, and room for that many uses at the price book's price is
+/// reserved against the call's budgets before anything is sent; the meter records the uses the provider reports.
+public class LlmServerTool {
+  public LlmServerToolKind Kind = LlmServerToolKind.WebSearch;
+  /// The most times the model may use it in this request. At least 1.
+  public int MaxUses = 5;
+  /// Only these domains (`example.com` covers its subdomains). Empty: any the organization allows. Not with
+  /// `BlockedDomains`.
+  public List<string> AllowedDomains = [];
+  /// Never these domains. Not with `AllowedDomains`.
+  public List<string> BlockedDomains = [];
+}
+
+/// How hard the model works on an answer — how much it thinks, how many tools it reaches for, how thorough it is.
+/// Higher costs more tokens and takes longer.
+public enum LlmEffort {
+  Low,
+  Medium,
+  High,
+  /// Between `High` and `Max`: long agentic and coding work.
+  XHigh,
+  /// The most the model has, for work where being right matters more than the cost.
+  Max,
+}
+
 /// One call to a model.
 public class LlmRequest {
   /// The model to serve with — the provider's own id. ⛔ ALREADY DECIDED when a provider sees it: the app's router
@@ -125,6 +187,20 @@ public class LlmRequest {
   /// What the document is called where a provider wants a name for it (OpenAI's schema name, Anthropic's tool name).
   /// Letters, digits and `_` only.
   public string OutputName = "answer";
+
+  /// ⭐ THE PROVIDER'S OWN TOOLS this request offers — web search, web fetch (`LlmServerTool`). Empty: none.
+  public List<LlmServerTool> ServerTools = [];
+
+  /// ⭐ HOW HARD THE MODEL WORKS (`LlmEffort`). Set, a provider that can think sends it with its adaptive thinking on: the
+  /// model decides how much to think, up to this effort, and its thinking comes back as `Thinking` blocks to be sent back
+  /// unchanged. Null: the provider's default. Kept on the meter row (`ModelCall.Effort`).
+  public LlmEffort? Effort;
+
+  /// ⛔ SET BY `Osysharp.Llm`, NOT BY THE APP: how many times a provider may continue a turn it paused (`pause_turn`),
+  /// and the tokens the call holds room for. A provider is handed the kit's own checked copy of the request, with these
+  /// written by the kit (whatever the app set is replaced); a provider never continues past either.
+  public int ContinuationsAllowed = 0;
+  public long TokensReserved = 0;
 }
 
 /// Why the model stopped.
@@ -151,6 +227,10 @@ public class LlmResponse {
   /// Prompt-cache accounting, when the provider reports it. 0 when it does not.
   public int CacheCreationTokens = 0;
   public int CacheReadTokens = 0;
+  /// How many times the provider's own tools ran (`LlmRequest.ServerTools`), as the provider reports them. The meter
+  /// prices each from the price book.
+  public int WebSearches = 0;
+  public int WebFetches = 0;
 }
 
 /// What one streamed event IS. The discriminator, for the same reason `LlmBlockKind` is one.
@@ -166,7 +246,16 @@ public enum LlmStreamEventKind {
   /// ⛔ THE LAST EVENT OF EVERY STREAM, and it carries the token counts. Uses `StopReason` and the four counts. A
   /// stream that ends without one is a call that cannot be metered — so a provider sends it even when the stream
   /// failed, with whatever counts it has.
+  ///
+  /// A provider that makes blocks of its own (`ProviderBlock`, `Citation`) also puts the whole answer in `Content`, in
+  /// order and exactly as it came — what the caller sends back as the next assistant message. Empty from a provider
+  /// that does not: the caller builds the message from the events, as before.
   MessageComplete,
+  /// ⭐ A WHOLE BLOCK THE PROVIDER MADE FOR ITSELF, once it is complete: its own tool's call (`ServerToolUse`), what the
+  /// tool found (`ServerToolResult`), the model's thinking (`Thinking`, opaque). Uses `Block`. Sent back unchanged.
+  ProviderBlock,
+  /// A source the text being written cites. Uses `CitationJson`, the provider's own JSON of it.
+  Citation,
 }
 
 /// One event of a streamed answer.
@@ -183,6 +272,15 @@ public class LlmStreamEvent {
   public int OutputTokens = 0;
   public int CacheCreationTokens = 0;
   public int CacheReadTokens = 0;
+  /// `MessageComplete`: the provider's own tools' uses, as for `LlmResponse`.
+  public int WebSearches = 0;
+  public int WebFetches = 0;
+  /// `MessageComplete`: the whole answer, as `LlmResponse.Content` would be — see `MessageComplete`.
+  public List<LlmContentBlock> Content = [];
+  /// `ProviderBlock`: the block.
+  public LlmContentBlock? Block;
+  /// `Citation`: the source cited.
+  public string? CitationJson;
 
   /// `MessageComplete`, as `Llm.Stream` hands it on — NOT a provider's to fill: the model that served the answer (by
   /// the app's name), the router's rule that chose it, the call's id on the meter, and what it cost in millionths of

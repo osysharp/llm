@@ -10,10 +10,15 @@ namespace Osysharp.Llm;
 ///
 /// `Llm.Stream(request, call)` is this function.
 public stream<LlmStreamEvent> StreamWith(LlmRequest request, LlmCall call) {
+  // The kit's own copy (`SentCopyOf`): judged, and handed to the provider for every round — what the app does to its
+  // own request while it reads the events never reaches the provider.
+  request = SentCopyOf(request);
   RequireToolsFromTheAgentsKit(request);
+  RequireProviderBlocksInTheModelsTurn(request);
+  RequireProviderWebToolsAllowed(request);
   RequireGeneration();
   var key = KeyFor(call);
-  var walk = new LlmWalk { Call = Guid.NewGuid() };
+  var walk = WalkFor(request);
   var maxOut = request.MaxTokens ?? 0;
   var facts = FactsOf(request, call, maxOut);
   // Somebody is reading it as it arrives.
@@ -47,9 +52,13 @@ public stream<LlmStreamEvent> StreamWith(LlmRequest request, LlmCall call) {
     var outputTokens = 0;
     var cacheRead = 0;
     var cacheWrite = 0;
+    var webSearches = 0;
+    var webFetches = 0;
     LlmStreamEvent? closing = null;
     request.Model = model.ProviderModel();
     request.MaxTokens = outTokens;
+    request.ContinuationsAllowed = walk.Continuations;
+    request.TokensReserved = ReservedInputTokens(walk, outTokens) + ReservedOutputTokens(walk, outTokens);
     // From here the call counts at least what it reserved: a reader that walks away part-way leaves it reserved — the
     // provider has been asked, and has counted what it sent (ORGPOL OP-FP2b).
     try {
@@ -61,6 +70,8 @@ public stream<LlmStreamEvent> StreamWith(LlmRequest request, LlmCall call) {
           outputTokens = e.OutputTokens;
           cacheRead = e.CacheReadTokens;
           cacheWrite = e.CacheCreationTokens;
+          webSearches = e.WebSearches;
+          webFetches = e.WebFetches;
           // Held until the call is on the meter, so it can say what the call cost.
           closing = e;
         } else {
@@ -77,7 +88,8 @@ public stream<LlmStreamEvent> StreamWith(LlmRequest request, LlmCall call) {
     }
     if (served) {
       var cost = Served(admission, inputTokens, outputTokens, cacheRead, cacheWrite, started,
-        complete ? null : "The stream ended without its closing event, so it reported no usage.", complete);
+        complete ? null : "The stream ended without its closing event, so it reported no usage.", complete,
+        webSearches, webFetches);
       if (closing != null) {
         closing!.Model = name;
         closing!.RouteRule = route.RuleId;

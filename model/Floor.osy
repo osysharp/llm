@@ -99,8 +99,11 @@ bool ModelIsOnTheList(string allowed, string providerModel) {
 /// never on a number the app's code can set. Guarded by tests/policy.test.osy
 /// `a_locked_model_list_refuses_a_model_outside_it_whatever_the_app_assigns`, `the_apps_router_cannot_route_past_the_list`,
 /// `stream_and_decide_are_held_like_complete`, `the_token_ceiling_refuses_the_call_that_would_pass_it`,
-/// `a_negative_or_understated_output_bound_cannot_pass_the_ceiling`, `calls_started_together_cannot_pass_the_ceiling_between_them`
-/// and `an_abandoned_stream_is_counted_at_its_reservation`.
+/// `a_negative_or_understated_output_bound_cannot_pass_the_ceiling`, `calls_started_together_cannot_pass_the_ceiling_between_them`,
+/// `an_abandoned_stream_is_counted_at_its_reservation` and
+/// `the_ceiling_reserves_what_is_handed_back_and_every_round_a_paused_turn_may_take` (the whole prompt — what a provider
+/// made and the caller hands back too — and every round a paused turn may be continued for, `ReservedInputTokens`; the
+/// provider stops before a round past it: kits/anthropic `a_paused_turn_goes_on_only_as_far_as_the_kit_allows_and_its_reservation_holds`).
 internal bool OrgPolicyAdmits(LlmWalk walk, LlmAdmission admission, LlmModel model, int outTokens) {
   var providerModel = model.ProviderModel();
   if (!ModelIsOnTheList(AllowedModelsInForce(), providerModel)) {
@@ -110,8 +113,10 @@ internal bool OrgPolicyAdmits(LlmWalk walk, LlmAdmission admission, LlmModel mod
     walk.OutsideTheList = walk.OutsideTheList == "" ? providerModel : walk.OutsideTheList + ", " + providerModel;
     return false;
   }
-  long prompt = walk.PromptTokens > 0 ? walk.PromptTokens : 0;
-  long answer = outTokens > 1 ? outTokens : 1;
+  // Every round the provider may make of this call (`ReservedInputTokens`): a turn it pauses and goes on with is the
+  // prompt sent again, so it is reserved here, and the provider stops before a round that would pass it.
+  long prompt = ReservedInputTokens(walk, outTokens);
+  long answer = ReservedOutputTokens(walk, outTokens);
   long asked = prompt + answer;
   var reserved = ReserveOrgTokens(asked);
   if (!reserved.Taken) {
@@ -151,6 +156,212 @@ internal void RequireToolsFromTheAgentsKit(LlmRequest request) {
   if (OrgPolicy.CallerIs("Osysharp.Agents")) { return; }
   OrgPolicy.Refuse("Osysharp.Llm.LlmSetup.ToolsOnlyThroughAgents",
     "a model request with tools from code outside Osysharp.Agents; give the work to an agent through the agents kit");
+}
+
+// ── the provider's own web tools (`LlmRequest.ServerTools`): `LlmSetup.ProviderWebTools`, `LlmSetup.ProviderWebDomains` ──
+
+/// Whether a model may use its provider's own web tools — `LlmSetup.ProviderWebTools`, as this call reads it. Top-level so
+/// a test can say what an organisation set: `ProviderWebToolsInForce.Stub(() => false);`. Answered to whoever may call a
+/// model.
+[Authorize(UsesModels)]
+public bool ProviderWebToolsInForce() { return App.Setting<LlmSetup>().ProviderWebTools; }
+
+/// The domains a provider's web tools may reach — `LlmSetup.ProviderWebDomains`, as this call reads it. Top-level so a test
+/// can say what an organisation set: `ProviderWebDomainsInForce.Stub(() => "example.com");`. Answered to whoever may call
+/// a model.
+[Authorize(UsesModels)]
+public string ProviderWebDomainsInForce() { return App.Setting<LlmSetup>().ProviderWebDomains; }
+
+/// The entries of a domain list: separated by commas or white space, each trimmed and lower-cased, a leading scheme
+/// (`https://`) and a trailing `/` taken off. An entry that is not a domain (`DomainIsWellFormed`) is left out.
+List<string> DomainEntries(string list) {
+  List<string> entries = [];
+  foreach (var raw in list.Replace(",", " ").Replace("\t", " ").Replace("\r", " ").Replace("\n", " ").Split(" ")) {
+    var entry = DomainLine(raw);
+    if (entry != "" && DomainIsWellFormed(entry) && !entries.Contains(entry)) { entries.Add(entry); }
+  }
+  return entries;
+}
+
+/// Whether an entry is a domain — dot-separated labels of letters, digits and inner hyphens — optionally followed by a
+/// path. Nothing else: an entry such as `evil.example?.allowed.example` would read as under `allowed.example` by its
+/// end while a provider reads it as another host.
+bool DomainIsWellFormed(string entry) {
+  return Regex.IsMatch(entry,
+    "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+(/[a-z0-9._~%-]+)*$");
+}
+
+/// The app's own list for one web tool, each entry as `DomainLine` reads it — refused when one is not a domain.
+List<string> AppDomains(List<string> list) {
+  List<string> entries = [];
+  foreach (var raw in list) {
+    var entry = DomainLine(raw);
+    if (entry == "") { continue; }
+    if (!DomainIsWellFormed(entry)) {
+      throw new ArgumentException($"`{raw}` is not a domain: name a web tool's domains as `example.com` or "
+        + "`example.com/path`. Nothing was sent.");
+    }
+    if (!entries.Contains(entry)) { entries.Add(entry); }
+  }
+  return entries;
+}
+
+string DomainLine(string raw) {
+  var entry = raw.Trim().ToLower();
+  if (entry.StartsWith("https://")) { entry = entry.Substring(8); }
+  else if (entry.StartsWith("http://")) { entry = entry.Substring(7); }
+  while (entry.EndsWith("/")) { entry = entry.Substring(0, entry.Length - 1); }
+  return entry;
+}
+
+/// The domain of an entry — the part before its path.
+string HostOf(string entry) { var slash = entry.IndexOf("/"); return slash < 0 ? entry : entry.Substring(0, slash); }
+
+/// Whether everything `inner` reaches is inside what `outer` reaches: the same domain or one under it, and, when `outer`
+/// names a path, the same domain under that path.
+bool DomainWithin(string inner, string outer) {
+  var hostIn = HostOf(inner);
+  var hostOut = HostOf(outer);
+  if (hostIn != hostOut && !hostIn.EndsWith("." + hostOut)) { return false; }
+  if (outer.Length == hostOut.Length) { return true; }
+  return hostIn == hostOut && (inner == outer || inner.StartsWith(outer + "/"));
+}
+
+/// The domains one web tool may reach under the organisation's list `allowed` (its entries; never empty here): the app's
+/// own `AllowedDomains` where each is inside an entry, the entry where it is inside one of the app's — what both allow —
+/// or the whole list when the app names none; then every one the app blocks taken out. Empty: nothing both allow.
+List<string> DomainsBothAllow(LlmServerTool tool, List<string> allowed) {
+  List<string> kept = [];
+  var own = AppDomains(tool.AllowedDomains);
+  if (own.Count == 0) {
+    foreach (var a in allowed) { kept.Add(a); }
+  } else {
+    foreach (var mine in own) {
+      foreach (var a in allowed) {
+        if (DomainWithin(mine, a) && !kept.Contains(mine)) { kept.Add(mine); }
+        else if (DomainWithin(a, mine) && !kept.Contains(a)) { kept.Add(a); }
+      }
+    }
+  }
+  var blocked = AppDomains(tool.BlockedDomains);
+  foreach (var b in blocked) {
+    foreach (var k in kept) {
+      // A blocked domain inside one that stays cannot be said beside it: a provider takes an allow list or a block list.
+      if (!DomainWithin(k, b) && DomainWithin(b, k)) {
+        throw new ArgumentException($"`{b}` is blocked inside `{k}`, which your organization's list allows: a web tool is sent "
+          + "one list of domains, so name the domains to reach in `AllowedDomains` instead of blocking one. Nothing was sent.");
+      }
+    }
+  }
+  return kept.Where(k => !blocked.Any(b => DomainWithin(k, b))).ToList();
+}
+
+/// ⭐ THE REQUEST A PROVIDER IS HANDED: the kit's own deep copy of the app's, made before anything is judged. Every check
+/// below reads it, the floor writes what it allows into it, and the provider builds every round from it — so nothing the
+/// app does to its own request afterwards (in a `foreach` over `Llm.Stream`, between the rounds of a turn the provider
+/// paused) reaches the provider. The kit writes `ContinuationsAllowed` and `TokensReserved` on it; whatever the app set
+/// there is replaced.
+internal LlmRequest SentCopyOf(LlmRequest request) {
+  var copy = JsonSerializer.Deserialize<LlmRequest>(JsonSerializer.Serialize(request));
+  copy.ContinuationsAllowed = 0;
+  copy.TokensReserved = 0;
+  return copy;
+}
+
+/// The block kinds a provider makes for itself and the caller hands back as they came (`ProviderJson`).
+bool IsProvidersOwn(LlmContentBlock block) {
+  return block.Kind == LlmBlockKind.ServerToolUse || block.Kind == LlmBlockKind.ServerToolResult
+    || block.Kind == LlmBlockKind.Thinking;
+}
+
+/// ⛔ WHAT A PROVIDER MADE GOES BACK ONLY AS THE MODEL'S OWN TURN. A block the provider made — its own tool's call or
+/// result, the model's thinking (`ProviderJson`), the sources a text cites (`CitationsJson`) — is part of an answer, so
+/// it is accepted only in an `assistant` message; anywhere else the request is refused before anything is routed,
+/// reserved or sent. The provider kit checks each one again against its own wire before sending it.
+internal void RequireProviderBlocksInTheModelsTurn(LlmRequest request) {
+  foreach (var m in request.Messages) {
+    foreach (var b in m.Content) {
+      var made = IsProvidersOwn(b) || b.ProviderJson != null || b.CitationsJson != null;
+      if (made && m.Role != "assistant") {
+        throw new ArgumentException($"A {b.Kind} block, or one carrying a provider's own JSON or citations, goes back only in "
+          + "the model's own turn (an `assistant` message), as the answer handed it out. Nothing was sent.");
+      }
+    }
+  }
+}
+
+/// Whether the request goes on with a provider tool call the model has begun: its last message is the model's, ending
+/// with one of the provider's own tool calls — which the provider runs when the request reaches it.
+bool ResumesAProviderTool(LlmRequest request) {
+  if (request.Messages.Count == 0) { return false; }
+  var last = request.Messages[request.Messages.Count - 1];
+  if (last.Role != "assistant" || last.Content.Count == 0) { return false; }
+  return last.Content[last.Content.Count - 1].Kind == LlmBlockKind.ServerToolUse;
+}
+
+/// ⭐ THE ORGANISATION'S FLOOR UNDER THE PROVIDER'S OWN WEB TOOLS, before anything is routed, reserved or sent. A web
+/// search or fetch is the provider reaching the web for the app — outbound access the organisation governs, as it
+/// governs the app's own hosts. So a request that offers one — or goes on with a call to one the model began — is
+/// refused when the organisation has switched them off (`ProviderWebTools`); and, under the organisation's domain list
+/// (`ProviderWebDomains`), each tool is sent with `AllowedDomains` inside it — the app's own narrowed to it, never
+/// widened — and a tool left with no domain is refused rather than sent with none, which a provider reads as
+/// "anywhere". Each tool's own lists are checked as a provider reads them too: at least one use, one tool of each kind,
+/// not both lists, every entry a domain. A request without them is never judged.
+///
+/// `request` is the kit's own copy (`SentCopyOf`): its tools are REPLACED with what is sent.
+///
+/// SECURITY-INVARIANT(llm-provider-web-tools-are-held-to-the-orgs-policy): every `CompleteWith` and `StreamWith` calls
+/// this on the copy it hands the provider, after `RequireProviderBlocksInTheModelsTurn` and before it routes, reserves
+/// or sends, reading the values `App.Setting<LlmSetup>()` gives — the organisation's, whatever the app assigned.
+/// Failure mode: an app has the provider search or fetch the web for it though the organisation forbade it, or reach a
+/// domain outside the organisation's list by naming a wider one, naming none, blocking instead, naming an entry that is
+/// not a domain, handing back a provider block of its own making, or changing its request between the rounds of a
+/// paused turn. Guarded by tests/policy.test.osy `an_org_that_forbids_provider_web_tools_refuses_the_request`,
+/// `the_orgs_domain_list_narrows_what_a_web_tool_may_reach_and_never_widens`,
+/// `a_provider_block_outside_the_models_turn_is_refused_even_with_web_tools_off` and
+/// `kits/anthropic/tests/anthropic.test.osy` `a_provider_block_the_app_made_is_refused_before_anything_is_sent`,
+/// `changes_to_the_apps_request_between_rounds_never_reach_the_provider`.
+internal void RequireProviderWebToolsAllowed(LlmRequest request) {
+  var resumes = ResumesAProviderTool(request);
+  if (request.ServerTools.Count == 0 && !resumes) { return; }
+  if (!ProviderWebToolsInForce()) {
+    OrgPolicy.Refuse("Osysharp.Llm.LlmSetup.ProviderWebTools",
+      "the provider's own web search or web fetch; answer from what the app already holds");
+  }
+  if (request.ServerTools.Count == 0) {
+    throw new ArgumentException("The request goes on with a provider tool call the model began, and offers no provider "
+      + "tool: offer it again (`ServerTools`), as the request the answer came from did. Nothing was sent.");
+  }
+  var listed = ProviderWebDomainsInForce();
+  var allowed = DomainEntries(listed);
+  if (allowed.Count == 0 && listed.Trim() != "") {
+    // The organisation listed domains and none of them can be read as one: nothing is allowed, never everything.
+    OrgPolicy.Refuse("Osysharp.Llm.LlmSetup.ProviderWebDomains", "any domain: the organization's list names none that can be read");
+  }
+  List<LlmServerTool> sent = [];
+  foreach (var tool in request.ServerTools) {
+    if (tool.MaxUses < 1) {
+      throw new ArgumentException("A provider's web tool is offered at least once: `MaxUses` is 1 or more. Nothing was sent.");
+    }
+    if (sent.Any(s => s.Kind == tool.Kind)) {
+      throw new ArgumentException($"A request offers each provider tool once, and `{tool.Kind}` is offered twice. Nothing was sent.");
+    }
+    if (tool.AllowedDomains.Count > 0 && tool.BlockedDomains.Count > 0) {
+      throw new ArgumentException("A provider's web tool takes `AllowedDomains` or `BlockedDomains`, not both. Nothing was sent.");
+    }
+    if (allowed.Count == 0) {
+      sent.Add(new LlmServerTool { Kind = tool.Kind, MaxUses = tool.MaxUses,
+        AllowedDomains = AppDomains(tool.AllowedDomains), BlockedDomains = AppDomains(tool.BlockedDomains) });
+      continue;
+    }
+    var both = DomainsBothAllow(tool, allowed);
+    if (both.Count == 0) {
+      OrgPolicy.Refuse("Osysharp.Llm.LlmSetup.ProviderWebDomains",
+        string.Join(", ", tool.AllowedDomains.Count > 0 ? tool.AllowedDomains : tool.BlockedDomains));
+    }
+    sent.Add(new LlmServerTool { Kind = tool.Kind, MaxUses = tool.MaxUses, AllowedDomains = both });
+  }
+  request.ServerTools = sent;
 }
 
 /// The call is refused: no candidate inside the organisation's model list served it.
