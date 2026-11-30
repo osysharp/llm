@@ -87,6 +87,14 @@ public class LlmModel {
   }
   public bool Chats() { return Client != null; }
   public bool Decides() { return Decider != null; }
+
+  /// ⭐ THE EFFORTS IT TAKES (`LlmRequest.Effort`), lowest first, as its provider declares them for `Model`
+  /// (`ILlmClient.EffortsOf`) — what a picker offers. Empty: it takes none, and a request's effort is not sent to it. Empty
+  /// too for a model that only decides.
+  public List<LlmEffort> Efforts() { return Client == null ? [] : Client!.EffortsOf(Model); }
+
+  /// Whether it thinks on a call (`ILlmClient.Thinks`): adaptive thinking, the model deciding how much, up to the effort.
+  public bool Thinks() { return Client != null && Client!.Thinks(Model); }
 }
 
 /// ⭐ ONE KEY THE APP HOLDS FOR A PROVIDER, by the app's own id for it — never the key itself: the client holds that.

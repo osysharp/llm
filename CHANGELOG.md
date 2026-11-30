@@ -1,5 +1,13 @@
 # Osysharp.Llm — changes
 
+## 3.14.0
+(3.13.0 is 3.12.0 released for osy 0.27.0, with no change of its own.)
+- A model says which efforts it takes: `LlmModel.Efforts()`, the `LlmEffort` values its provider sends it, lowest first
+  (empty when it takes none), and `LlmModel.Thinks()`, whether a call to it thinks (adaptive thinking). A provider
+  declares them per model, where the facts live: `ILlmClient.EffortsOf(model)` and `ILlmClient.Thinks(model)`, two members
+  with defaults (none, and false), so a provider written before them still compiles and reports that it sends none.
+- The answer is what a call does: an effort a model's list leaves out is never sent to it.
+
 ## 3.12.0
 - `ModelAllowedByOrganization(model)`: whether the organization's model list in force (`AllowedModelsInForce()`) has
   the model on it, read exactly as a call's admission reads it. Only a read: it records, reserves and refuses nothing,

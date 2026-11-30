@@ -349,6 +349,15 @@ public interface ILlmClient {
 
   /// The answer as it arrives, ending with a `MessageComplete` event carrying the token counts.
   internal stream<LlmStreamEvent> Stream(LlmRequest request);
+
+  /// ⭐ THE EFFORTS THIS PROVIDER SENDS `model` (`LlmRequest.Effort`), lowest first — what `LlmModel.Efforts()` answers.
+  /// ⛔ IT SAYS WHAT A CALL DOES: an effort the list leaves out is never sent to that model, so a model that takes none
+  /// answers a request with an effort exactly as one without. Empty, the default: a provider that sends no effort.
+  List<LlmEffort> EffortsOf(string model) { return []; }
+
+  /// Whether `model` thinks on a call this provider sends: adaptive thinking, the model deciding how much, up to the
+  /// effort — what `LlmModel.Thinks()` answers. False, the default: a provider that never turns thinking on.
+  bool Thinks(string model) { return false; }
 }
 
 // ── typed decisions ─────────────────────────────────────────────────────────────────────────────────────────────────

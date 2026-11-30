@@ -218,8 +218,14 @@ public class MyClient : ILlmClient {
   public string ApiKey = "";
   internal LlmResponse Complete(LlmRequest request) { … }           // request.Model is already decided: serve it or throw
   internal stream<LlmStreamEvent> Stream(LlmRequest request) { … }  // end with MessageComplete, carrying the counts
+  public List<LlmEffort> EffortsOf(string model) { … }               // optional: the efforts you send this model
+  public bool Thinks(string model) { … }                             // optional: whether a call to it thinks
 }
 ```
+
+`EffortsOf` and `Thinks` are what `LlmModel.Efforts()` and `LlmModel.Thinks()` answer — what a model picker offers.
+Leave them out and a model takes none and does not think. Say only what a call does: never send a model an effort its
+list leaves out.
 
 Report the token counts the provider reported — the meter prices from them. Throw `ExternalServiceException` when the
 provider fails; that is what moves the call to the next model. When `request.OutputSchemaJson` is set, answer with one
