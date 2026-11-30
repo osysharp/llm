@@ -1,6 +1,7 @@
 # Osysharp.Llm — changes
 
 ## 3.10.0
+(3.8.0 and 3.9.0 were published with the source of 3.7.0; this is the first release with these changes.)
 - `RequireServerToolsAllowed(tools)`: the organization's web-tools lock and domain list judged for a list of
   `LlmServerTool` before any request is made, refusing (`PolicyRefused`) as a request offering them would be.
 - `ScriptedModel` streams a scripted answer's provider blocks (`ProviderBlock` events) and fills
