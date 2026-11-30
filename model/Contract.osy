@@ -73,6 +73,23 @@ public class LlmMessage {
   /// ⚑ A HINT, and a provider that ignores it is CORRECT. Anthropic's prompt caching places a breakpoint after this
   /// message; other providers cache automatically or not at all.
   public bool CacheBreakpoint = false;
+  /// How long what the breakpoint caches stays cached (`LlmCacheLifetime`). Five minutes unless it says an hour.
+  public LlmCacheLifetime CacheLifetime = LlmCacheLifetime.FiveMinutes;
+}
+
+/// ⭐ HOW LONG A CACHE BREAKPOINT KEEPS WHAT IT CACHES, from the last request that read or wrote it. Each read starts the
+/// time again, so requests less than five minutes apart keep a five-minute entry for as long as they come.
+///
+/// ⛔ LONGER FIRST. In the order a request is read — tools, then system, then messages — every breakpoint that lasts an
+/// hour comes before every one that lasts five minutes; a request that mixes them otherwise is refused before anything is
+/// sent (`CacheOrderProblem`). An hour costs more to write (twice the prompt price on Anthropic, against 1.25 times for
+/// five minutes: `LlmPrice.CacheWriteHour`), so it pays when requests sharing the prefix come between five minutes and an
+/// hour apart.
+public enum LlmCacheLifetime {
+  /// Five minutes — the provider's default.
+  FiveMinutes,
+  /// An hour.
+  OneHour,
 }
 
 /// How stable a piece of the system prompt is, so a provider that places cache breakpoints knows where to put them.
@@ -86,9 +103,18 @@ public enum LlmCacheStability {
 }
 
 /// A piece of the system prompt, with how stable it is.
+///
+/// A provider that places cache breakpoints puts one at the end of each cacheable tier (`AgentLevel`, `EntityLevel`) when
+/// what comes before it — the tools and the system prompt so far — is long enough for it to cache. `CacheBreakpoint`
+/// asks for one at the end of THIS segment whatever its length, and `CacheLifetime` says how long either lasts.
 public class LlmSystemSegment {
   public string Content = "";
   public LlmCacheStability Stability = LlmCacheStability.TurnLevel;
+  /// ⚑ A HINT, as `LlmMessage.CacheBreakpoint`: place a cache breakpoint at the end of this segment. One of the request's
+  /// four.
+  public bool CacheBreakpoint = false;
+  /// How long the breakpoint at the end of this segment lasts — the one asked for, or the one at its tier's end.
+  public LlmCacheLifetime CacheLifetime = LlmCacheLifetime.FiveMinutes;
 }
 
 /// A tool the model may call. `InputSchemaJson` is a JSON Schema object — `Json.SchemaOf<T>()` writes one.
@@ -171,8 +197,10 @@ public class LlmRequest {
   public int? MaxTokens;
   public decimal? TopP;
 
-  /// ⚑ A HINT, like `LlmMessage.CacheBreakpoint`: place a cache breakpoint after the last tool definition.
+  /// ⚑ A HINT, like `LlmMessage.CacheBreakpoint`: place a cache breakpoint after the last tool definition, lasting
+  /// `CacheToolsLifetime`.
   public bool CacheTools = false;
+  public LlmCacheLifetime CacheToolsLifetime = LlmCacheLifetime.FiveMinutes;
 
   /// Whether the model may, must or may not call a tool this turn, and which one when it is `Named`.
   public LlmToolChoice ToolChoice = LlmToolChoice.Auto;
@@ -227,6 +255,9 @@ public class LlmResponse {
   /// Prompt-cache accounting, when the provider reports it. 0 when it does not.
   public int CacheCreationTokens = 0;
   public int CacheReadTokens = 0;
+  /// Of `CacheCreationTokens`, those written to last an hour (`LlmCacheLifetime.OneHour`); the rest were written for
+  /// five minutes. The meter prices each at its own rate.
+  public int CacheCreationHourTokens = 0;
   /// How many times the provider's own tools ran (`LlmRequest.ServerTools`), as the provider reports them. The meter
   /// prices each from the price book.
   public int WebSearches = 0;
@@ -272,6 +303,8 @@ public class LlmStreamEvent {
   public int OutputTokens = 0;
   public int CacheCreationTokens = 0;
   public int CacheReadTokens = 0;
+  /// `MessageComplete`: of `CacheCreationTokens`, those written to last an hour, as for `LlmResponse`.
+  public int CacheCreationHourTokens = 0;
   /// `MessageComplete`: the provider's own tools' uses, as for `LlmResponse`.
   public int WebSearches = 0;
   public int WebFetches = 0;

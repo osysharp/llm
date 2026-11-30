@@ -38,7 +38,7 @@ public class ScriptedModel : ILlmClient, IDecisionModel {
     yield return new LlmStreamEvent {
       Kind = LlmStreamEventKind.MessageComplete, StopReason = answer.StopReason, InputTokens = answer.InputTokens,
       OutputTokens = answer.OutputTokens, CacheCreationTokens = answer.CacheCreationTokens, CacheReadTokens = answer.CacheReadTokens,
-      WebSearches = answer.WebSearches, WebFetches = answer.WebFetches,
+      CacheCreationHourTokens = answer.CacheCreationHourTokens, WebSearches = answer.WebSearches, WebFetches = answer.WebFetches,
       Content = JsonSerializer.Deserialize<List<LlmContentBlock>>(JsonSerializer.Serialize(answer.Content)),
     };
   }

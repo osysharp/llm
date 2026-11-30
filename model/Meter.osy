@@ -69,6 +69,9 @@ public entity ModelCall {
   [Immutable] int OutputTokens = 0;
   [Immutable] int CacheReadTokens = 0;
   [Immutable] int CacheWriteTokens = 0;
+  /// Of `CacheWriteTokens`, those written to last an hour (`LlmCacheLifetime.OneHour`). The rest,
+  /// `CacheWriteTokens - CacheWriteHourTokens`, were written for five minutes.
+  [Immutable] int CacheWriteHourTokens = 0;
   /// How many times the provider's own web search and web fetch ran (`LlmRequest.ServerTools`), as it reported them.
   [Immutable] int WebSearches = 0;
   [Immutable] int WebFetches = 0;
@@ -118,6 +121,9 @@ public entity ModelPrice {
   [Immutable, Min(0)] decimal Output = 0;
   [Immutable, Min(0)] decimal CacheRead = 0;
   [Immutable, Min(0)] decimal CacheWrite = 0;
+  /// A million tokens written to the cache to last an hour. Null on a row set before the price book kept it: twice
+  /// `Input`, as `SetModelPrice` sets it.
+  [Immutable, Min(0)] decimal? CacheWriteHour;
   /// US dollars per THOUSAND uses of the provider's web search, and of its web fetch.
   [Immutable, Min(0)] decimal WebSearch = 0;
   [Immutable, Min(0)] decimal WebFetch = 0;
@@ -130,15 +136,17 @@ public entity ModelPrice {
 }
 
 /// From `from` on (now, when null), a million tokens on `model` cost this many US dollars. Cached reads and writes
-/// cost what `input` does unless said; a thousand uses of the provider's web search (`webSearch`) and web fetch
-/// (`webFetch`) cost nothing unless said. Earlier calls keep the price they were made at.
+/// that last five minutes cost what `input` does unless said, and writes that last an hour (`cacheWriteHour`) twice
+/// `input`; a thousand uses of the provider's web search (`webSearch`) and web fetch (`webFetch`) cost nothing unless
+/// said. Earlier calls keep the price they were made at.
 [Server, Authorize(ManagesModelSpend)]
 public void SetModelPrice(string model, decimal input, decimal output, decimal? cacheRead = null, decimal? cacheWrite = null,
-                          DateTime? from = null, decimal webSearch = 0, decimal webFetch = 0) {
+                          DateTime? from = null, decimal webSearch = 0, decimal webFetch = 0, decimal? cacheWriteHour = null) {
   if (model.Trim() == "") { throw new ValidationException("Name the model the price is for — the app's own name for it."); }
   new ModelPrice {
     Model = model, From = from ?? DateTime.UtcNow, Input = input, Output = output,
-    CacheRead = cacheRead ?? input, CacheWrite = cacheWrite ?? input, WebSearch = webSearch, WebFetch = webFetch,
+    CacheRead = cacheRead ?? input, CacheWrite = cacheWrite ?? input, CacheWriteHour = cacheWriteHour ?? input * 2,
+    WebSearch = webSearch, WebFetch = webFetch,
   };
 }
 
@@ -170,7 +178,7 @@ public class ModelCallOpening {
 [Server, Authorize(UsesModels), CommitsAlone]
 internal void RecordModelCall(ModelCallOpening opening, ModelCallOutcome outcome, int inputTokens, int outputTokens,
                               int cacheReadTokens, int cacheWriteTokens, long costMicros, int durationMs, string? problem,
-                              int webSearches = 0, int webFetches = 0) {
+                              int webSearches = 0, int webFetches = 0, int cacheWriteHourTokens = 0) {
   var price = opening.PriceRow == null ? null : ModelPrice.FirstOrDefault(p => p.Id == opening.PriceRow);
   new ModelCall {
     Call = opening.Call, Attempt = opening.Attempt, At = opening.At ?? DateTime.UtcNow, Kind = opening.Kind, Outcome = outcome,
@@ -179,7 +187,7 @@ internal void RecordModelCall(ModelCallOpening opening, ModelCallOutcome outcome
     Rejected = opening.RejectedJson == "" ? null : opening.RejectedJson,
     Requester = opening.Requester, Scopes = opening.Scopes, Purpose = Clip(opening.Purpose, 200), Account = opening.Account,
     InputTokens = inputTokens, OutputTokens = outputTokens, CacheReadTokens = cacheReadTokens,
-    CacheWriteTokens = cacheWriteTokens, WebSearches = webSearches, WebFetches = webFetches, Effort = opening.Effort,
+    CacheWriteTokens = cacheWriteTokens, CacheWriteHourTokens = cacheWriteHourTokens, WebSearches = webSearches, WebFetches = webFetches, Effort = opening.Effort,
     CostMicros = costMicros, Price = price,
     ReservedMicros = opening.ReservedMicros, DurationMs = durationMs,
     Problem = problem == null ? null : Clip(problem!, 2000),
@@ -202,6 +210,8 @@ public class OutsideModelCall {
   public int OutputTokens = 0;
   public int CacheReadTokens = 0;
   public int CacheWriteTokens = 0;
+  /// Of `CacheWriteTokens`, those written to last an hour — priced at the price book's `CacheWriteHour`.
+  public int CacheWriteHourTokens = 0;
   /// What it cost, in US dollars, as measured where it ran. Null: priced here, from the price book in force `At`.
   public decimal? Cost;
   /// The key or account it ran on, by the app's id for it — never the key itself. The call is charged to `key:<Account>`
@@ -248,8 +258,13 @@ public Guid RecordOutsideModelCall(OutsideModelCall call) {
   var model = call.Model.Trim();
   if (model == "") { throw new ValidationException("Name the model the call was made on."); }
   if (model.Length > 200 || call.ProviderModel.Length > 200) { throw new ValidationException("A model's name is at most 200 characters."); }
-  if (call.InputTokens < 0 || call.OutputTokens < 0 || call.CacheReadTokens < 0 || call.CacheWriteTokens < 0 || call.DurationMs < 0) {
+  if (call.InputTokens < 0 || call.OutputTokens < 0 || call.CacheReadTokens < 0 || call.CacheWriteTokens < 0 || call.DurationMs < 0
+      || call.CacheWriteHourTokens < 0) {
     throw new ValidationException("A call's counts are never below 0.");
+  }
+  if (call.CacheWriteHourTokens > call.CacheWriteTokens) {
+    throw new ValidationException("A call's cache writes that last an hour are some of its cache writes: `CacheWriteHourTokens` is at "
+      + "most `CacheWriteTokens`.");
   }
   if (call.Cost != null && call.Cost! < 0) { throw new ValidationException("A call costs 0 or more."); }
   if (call.Account.Length > 200) { throw new ValidationException("An account is named in at most 200 characters."); }
@@ -274,7 +289,7 @@ public Guid RecordOutsideModelCall(OutsideModelCall call) {
   if (lines.Length > 2000) { throw new ValidationException($"A call is charged to at most 2000 characters of scopes, and these are {lines.Length}."); }
   var price = PriceAt(model, at);
   var cost = call.Cost == null
-    ? CostMicros(price, call.InputTokens, call.OutputTokens, call.CacheReadTokens, call.CacheWriteTokens)
+    ? CostMicros(price, call.InputTokens, call.OutputTokens, call.CacheReadTokens, call.CacheWriteTokens, 0, 0, call.CacheWriteHourTokens)
     : (long)Math.Ceiling(call.Cost! * 1000000m);
   var id = Guid.NewGuid();
   // Counted as the app's own calls are, by the one settle: nothing held, the period it ran in, never refused.
@@ -284,7 +299,7 @@ public Guid RecordOutsideModelCall(OutsideModelCall call) {
     Requester = who, Scopes = lines, Purpose = call.Purpose, PriceRow = call.Cost == null ? price.Row : null,
     At = at, Account = account,
   }, ModelCallOutcome.Served, call.InputTokens, call.OutputTokens, call.CacheReadTokens, call.CacheWriteTokens, cost, call.DurationMs,
-    over == "" ? null : over);
+    over == "" ? null : over, 0, 0, call.CacheWriteHourTokens);
   return id;
 }
 

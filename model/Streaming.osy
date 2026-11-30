@@ -16,6 +16,7 @@ public stream<LlmStreamEvent> StreamWith(LlmRequest request, LlmCall call) {
   RequireToolsFromTheAgentsKit(request);
   RequireProviderBlocksInTheModelsTurn(request);
   RequireProviderWebToolsAllowed(request);
+  RequireCacheBreakpointsInOrder(request);
   RequireGeneration();
   var key = KeyFor(call);
   var walk = WalkFor(request);
@@ -52,6 +53,7 @@ public stream<LlmStreamEvent> StreamWith(LlmRequest request, LlmCall call) {
     var outputTokens = 0;
     var cacheRead = 0;
     var cacheWrite = 0;
+    var cacheWriteHour = 0;
     var webSearches = 0;
     var webFetches = 0;
     LlmStreamEvent? closing = null;
@@ -70,6 +72,7 @@ public stream<LlmStreamEvent> StreamWith(LlmRequest request, LlmCall call) {
           outputTokens = e.OutputTokens;
           cacheRead = e.CacheReadTokens;
           cacheWrite = e.CacheCreationTokens;
+          cacheWriteHour = e.CacheCreationHourTokens;
           webSearches = e.WebSearches;
           webFetches = e.WebFetches;
           // Held until the call is on the meter, so it can say what the call cost.
@@ -89,7 +92,7 @@ public stream<LlmStreamEvent> StreamWith(LlmRequest request, LlmCall call) {
     if (served) {
       var cost = Served(admission, inputTokens, outputTokens, cacheRead, cacheWrite, started,
         complete ? null : "The stream ended without its closing event, so it reported no usage.", complete,
-        webSearches, webFetches);
+        webSearches, webFetches, cacheWriteHour);
       if (closing != null) {
         closing!.Model = name;
         closing!.RouteRule = route.RuleId;

@@ -381,6 +381,81 @@ public void RequireServerToolsAllowed(List<LlmServerTool> tools) {
   RequireProviderWebToolsAllowed(probe);
 }
 
+// ── cache breakpoints: how many a request asks for, and in what order their lifetimes come ─────────────────────────────
+
+/// One cache breakpoint a request may carry: where it is, in words; whether the app asked for it there (a segment's or a
+/// message's `CacheBreakpoint`, `CacheTools`) or it is the end of a cacheable system tier, which a provider places only
+/// when what it covers is long enough to cache; and how long it lasts.
+class LlmBreakpointAsked {
+  public string Where = "";
+  public bool Asked = false;
+  public LlmCacheLifetime Lifetime = LlmCacheLifetime.FiveMinutes;
+}
+
+/// The breakpoints a request may carry, in the order a provider reads it: after the tools, at the end of system segments,
+/// on messages.
+List<LlmBreakpointAsked> BreakpointsAsked(LlmRequest request) {
+  List<LlmBreakpointAsked> found = [];
+  if (request.CacheTools && request.Tools.Count > 0) {
+    found.Add(new LlmBreakpointAsked { Where = "the breakpoint after the tools", Asked = true, Lifetime = request.CacheToolsLifetime });
+  }
+  var index = 0;
+  foreach (var segment in request.SystemSegments) {
+    var lastInTier = index == request.SystemSegments.Count - 1 || request.SystemSegments[index + 1].Stability != segment.Stability;
+    var tierEnd = lastInTier && segment.Stability != LlmCacheStability.TurnLevel;
+    if (segment.CacheBreakpoint || tierEnd) {
+      found.Add(new LlmBreakpointAsked { Where = $"the breakpoint ending system segment {index + 1}", Asked = segment.CacheBreakpoint,
+                                         Lifetime = segment.CacheLifetime });
+    }
+    index = index + 1;
+  }
+  index = 0;
+  foreach (var message in request.Messages) {
+    if (message.CacheBreakpoint) {
+      found.Add(new LlmBreakpointAsked { Where = $"the breakpoint on message {index + 1}", Asked = true, Lifetime = message.CacheLifetime });
+    }
+    index = index + 1;
+  }
+  return found;
+}
+
+/// ⭐ WHAT IS WRONG WITH A REQUEST'S CACHE BREAKPOINTS, in words — "" when nothing is. A request asks for at most four
+/// (`CacheTools`, a segment's and a message's `CacheBreakpoint`; the end of a cacheable tier is placed only in a slot that
+/// is left); and, in the order a provider reads it — tools, system, messages — every breakpoint that lasts an hour comes
+/// before every one that lasts five minutes, the end of a cacheable tier among them (`LlmCacheLifetime`). A provider
+/// answers a request that breaks either with an error; this says so before anything is sent.
+///
+/// What every call is held to as it leaves (`Llm.Complete`, `Llm.Stream`), and what work that builds its requests from
+/// an app's tiers and messages asks before it starts.
+public string CacheOrderProblem(LlmRequest request) {
+  var asked = BreakpointsAsked(request);
+  var explicitly = asked.Count(b => b.Asked);
+  if (explicitly > 4) {
+    return $"The request asks for {explicitly} cache breakpoints, and a request carries at most 4 (after the tools, on system "
+      + "segments and on messages, together).";
+  }
+  var shorter = "";
+  foreach (var b in asked) {
+    if (b.Lifetime == LlmCacheLifetime.FiveMinutes) {
+      if (shorter == "") { shorter = b.Where; }
+    } else if (shorter != "") {
+      return $"{Capitalised(b.Where)} lasts an hour and comes after {shorter}, which lasts five minutes. In the order a request "
+        + "is read (tools, then system, then messages) every cache breakpoint that lasts an hour comes before every one that "
+        + $"lasts five minutes: make {shorter} last an hour too (`LlmCacheLifetime.OneHour`), or this one five minutes.";
+    }
+  }
+  return "";
+}
+
+string Capitalised(string text) { return text == "" ? text : text.Substring(0, 1).ToUpper() + text.Substring(1); }
+
+/// The request's cache breakpoints, as `CacheOrderProblem` judges them: refused, before anything is routed, reserved or
+/// sent, when there are more than four or their lifetimes come in the wrong order.
+internal void RequireCacheBreakpointsInOrder(LlmRequest request) {
+  var problem = CacheOrderProblem(request);
+  if (problem != "") { throw new ArgumentException(problem + " Nothing was sent."); }
+}
+
 /// The call is refused: no candidate inside the organisation's model list served it.
 void RefuseOutsideTheList(string models) {
   OrgPolicy.Refuse("Osysharp.Llm.LlmSetup.AllowedModels", models);

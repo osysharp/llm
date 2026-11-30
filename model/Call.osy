@@ -370,7 +370,9 @@ public class LlmPricePoint {
   public decimal Input = 0;
   public decimal Output = 0;
   public decimal CacheRead = 0;
+  /// A million tokens written to the cache for five minutes, and for an hour (`LlmCacheLifetime`).
   public decimal CacheWrite = 0;
+  public decimal CacheWriteHour = 0;
   /// What a thousand uses of the provider's web search, and of its web fetch, cost.
   public decimal WebSearch = 0;
   public decimal WebFetch = 0;
@@ -387,7 +389,9 @@ public LlmPricePoint PriceOf(string model) { return PriceAt(model, DateTime.UtcN
 public LlmPricePoint PriceAt(string model, DateTime at) {
   var row = ModelPrice.Where(p => p.Model == model && p.From <= at).OrderByDescending(p => p.From).FirstOrDefault();
   if (row != null) {
+    // A row set before the price book kept an hour's write has none: twice its input, as `SetModelPrice` sets it.
     return new LlmPricePoint { Input = row.Input, Output = row.Output, CacheRead = row.CacheRead, CacheWrite = row.CacheWrite,
+                               CacheWriteHour = row.CacheWriteHour ?? row.Input * 2,
                                WebSearch = row.WebSearch, WebFetch = row.WebFetch, Row = row.Id };
   }
   foreach (var m in App.Setting<LlmSetup>().Models) {
@@ -399,12 +403,30 @@ public LlmPricePoint PriceAt(string model, DateTime at) {
 /// What some tokens cost at a price, in millionths of a dollar, rounded UP — a price per million tokens in dollars is
 /// a price per token in millionths. With the uses of the provider's own web tools beside them: a price per thousand
 /// uses in dollars is a thousand millionths a use for each dollar.
+///
+/// `cacheWriteHourTokens` is how many of `cacheWriteTokens` were written to last an hour, priced at `CacheWriteHour`; the
+/// rest were written for five minutes, at `CacheWrite`.
 public long CostMicros(LlmPricePoint price, int inputTokens, int outputTokens, int cacheReadTokens, int cacheWriteTokens,
-                       int webSearches = 0, int webFetches = 0) {
+                       int webSearches = 0, int webFetches = 0, int cacheWriteHourTokens = 0) {
+  var hour = cacheWriteHourTokens > 0 ? cacheWriteHourTokens : 0;
+  var fiveMinutes = cacheWriteTokens > hour ? cacheWriteTokens - hour : 0;
   var cost = inputTokens * price.Input + outputTokens * price.Output
-           + cacheReadTokens * price.CacheRead + cacheWriteTokens * price.CacheWrite
+           + cacheReadTokens * price.CacheRead + fiveMinutes * price.CacheWrite + hour * price.CacheWriteHour
            + webSearches * price.WebSearch * 1000 + webFetches * price.WebFetch * 1000;
   return (long)Math.Ceiling(cost);
+}
+
+/// ⭐ THE PRICE A CALL'S PROMPT IS RESERVED AT: input — or, when the request may write the provider's cache, the dearest
+/// way its prompt may be written. A request with cache breakpoints can be charged the cache-write price for its whole
+/// prompt, and one that lasts an hour (`LlmCacheLifetime.OneHour`) the hour's price, so the reservation holds room for
+/// that rather than for the input price below it.
+LlmPricePoint ReservedPrice(LlmPricePoint price, LlmWalk walk) {
+  var prompt = price.Input;
+  if (walk.WritesCache && price.CacheWrite > prompt) { prompt = price.CacheWrite; }
+  if (walk.WritesCacheHour && price.CacheWriteHour > prompt) { prompt = price.CacheWriteHour; }
+  return new LlmPricePoint { Input = prompt, Output = price.Output, CacheRead = price.CacheRead, CacheWrite = price.CacheWrite,
+                             CacheWriteHour = price.CacheWriteHour, WebSearch = price.WebSearch, WebFetch = price.WebFetch,
+                             Row = price.Row };
 }
 
 // ── the walk ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -439,6 +461,10 @@ class LlmWalk {
   public int Continuations = 0;
   /// The tokens the provider's tools may add to the prompt (`ProviderToolUseTokens` for each use allowed).
   public int UseTokens = 0;
+  /// The request may write the provider's cache (it has a breakpoint, or a cacheable system tier), and may write it to
+  /// last an hour — what the prompt is reserved at (`ReservedPrice`).
+  public bool WritesCache = false;
+  public bool WritesCacheHour = false;
 }
 
 /// ⛔ THE KIT'S OWN MOST, which no app setting or client field raises: how many times a provider may continue a turn it
@@ -461,6 +487,10 @@ LlmWalk WalkFor(LlmRequest request) {
   }
   walk.Continuations = request.ServerTools.Count > 0 ? MostProviderContinuations() : 0;
   walk.Effort = request.Effort == null ? "" : request.Effort!.ToString();
+  foreach (var b in BreakpointsAsked(request)) {
+    walk.WritesCache = true;
+    if (b.Lifetime == LlmCacheLifetime.OneHour) { walk.WritesCacheHour = true; }
+  }
   return walk;
 }
 
@@ -512,8 +542,9 @@ internal LlmAdmission KeyedAdmit(LlmWalk walk, ModelCallKind kind, string name, 
                    LlmRoutingDecision route, LlmCall call, int outTokens, LlmKey? key) {
   var price = PriceOf(name);
   // The provider's own tools at the most uses the request allows: a search is priced, and held, before it is made.
-  var estimate = CostMicros(price, ReservedInputTokens(walk, outTokens), ReservedOutputTokens(walk, outTokens), 0, 0,
-                            walk.MostWebSearches, walk.MostWebFetches);
+  // The prompt at the dearest way it may be written to the provider's cache (`ReservedPrice`).
+  var estimate = CostMicros(ReservedPrice(price, walk), ReservedInputTokens(walk, outTokens), ReservedOutputTokens(walk, outTokens),
+                            0, 0, walk.MostWebSearches, walk.MostWebFetches);
   if (walk.MostWebSearches > 0 && price.WebSearch == 0 && (price.Input > 0 || price.Output > 0)) {
     // A model priced for its tokens and not for its searches: the provider still charges for them, and the app's money
     // budgets would not see it.
@@ -596,8 +627,10 @@ LlmRoutingDecision StepDownOrStop(LlmWalk walk, LlmHoldResult refused, LlmTaskFa
 /// Answers the cost. `reported` is false when the provider's counts never came (a stream without its closing event):
 /// the month then keeps what was reserved for the call.
 long Served(LlmAdmission admission, int inputTokens, int outputTokens, int cacheReadTokens, int cacheWriteTokens,
-            DateTime started, string? note, bool reported = true, int webSearches = 0, int webFetches = 0) {
-  var cost = CostMicros(admission.Price, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, webSearches, webFetches);
+            DateTime started, string? note, bool reported = true, int webSearches = 0, int webFetches = 0,
+            int cacheWriteHourTokens = 0) {
+  var cost = CostMicros(admission.Price, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, webSearches, webFetches,
+                        cacheWriteHourTokens);
   // Every token the provider reported counts toward the month an organisation's ceiling is judged on (OP-FP2), held
   // or not — settled against what was reserved for it (OP-FP2b).
   var tokens = (long)inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens;
@@ -610,7 +643,7 @@ long Served(LlmAdmission admission, int inputTokens, int outputTokens, int cache
   // console's usage page shows an application's owner. A measurement, bounded by nothing.
   Ai.CountGeneration(inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens, cost);
   RecordModelCall(admission.Opening, ModelCallOutcome.Served, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens,
-    cost, MillisSince(started), note, webSearches, webFetches);
+    cost, MillisSince(started), note, webSearches, webFetches, cacheWriteHourTokens);
   return cost;
 }
 
@@ -650,6 +683,7 @@ public LlmResult CompleteWith(LlmRequest request, LlmCall call) {
   RequireToolsFromTheAgentsKit(request);
   RequireProviderBlocksInTheModelsTurn(request);
   RequireProviderWebToolsAllowed(request);
+  RequireCacheBreakpointsInOrder(request);
   RequireGeneration();
   var key = KeyFor(call);
   var walk = WalkFor(request);
@@ -696,7 +730,8 @@ public LlmResult CompleteWith(LlmRequest request, LlmCall call) {
     }
     if (response != null) {
       var cost = Served(admission, response!.InputTokens, response!.OutputTokens, response!.CacheReadTokens,
-                        response!.CacheCreationTokens, started, null, true, response!.WebSearches, response!.WebFetches);
+                        response!.CacheCreationTokens, started, null, true, response!.WebSearches, response!.WebFetches,
+                        response!.CacheCreationHourTokens);
       return new LlmResult { Response = response!, Model = name, CostMicros = cost, Call = walk.Call,
                              Attempts = walk.Attempt + 1, RouteRule = route.RuleId };
     }
