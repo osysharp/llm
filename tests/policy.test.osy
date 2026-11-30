@@ -50,6 +50,28 @@ void a_locked_model_list_refuses_a_model_outside_it_whatever_the_app_assigns() {
 
 [Test(Bank)]
 [runas(Ines)]
+void a_model_is_allowed_by_the_organization_as_its_call_would_be_admitted() {
+  ScriptedAnswer.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
+  var small = App.Setting<LlmSetup>().Models.First(m => m.Model == "scripted-small");
+
+  // Outside a locked list: the check says no, records nothing, and the call is refused as it said.
+  AllowedModelsInForce.Stub(() => "scripted-large");
+  Assert.False(ModelAllowedByOrganization(small));
+  Assert.Equal(0, ModelCall.Count());
+  Assert.Equal(ListRefusal(), SummaryOrRefusal("Small", "beans"));
+
+  // Inside it, by a prefix: the check says yes, and the call is served.
+  AllowedModelsInForce.Stub(() => "scripted-large, scripted-sm*");
+  Assert.True(ModelAllowedByOrganization(small));
+  Assert.Equal("A line.", SummaryOrRefusal("Small", "beans"));
+
+  // The list is read as admission reads it: an id is compared exactly.
+  Assert.False(ModelIsOnTheList("SCRIPTED-SMALL scripted-smal", "scripted-small"));
+  Assert.True(ModelIsOnTheList("", "scripted-small"));
+}
+
+[Test(Bank)]
+[runas(Ines)]
 void the_apps_router_cannot_route_past_the_list() {
   ScriptedAnswer.Stub((model, request) => {
     new Heard { What = "asked", About = model };

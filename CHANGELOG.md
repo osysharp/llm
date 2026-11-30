@@ -1,5 +1,12 @@
 # Osysharp.Llm — changes
 
+## 3.12.0
+- `ModelAllowedByOrganization(model)`: whether the organization's model list in force (`AllowedModelsInForce()`) has
+  the model on it, read exactly as a call's admission reads it. Only a read: it records, reserves and refuses nothing,
+  and every call is still judged at its admission. Answered to whoever may call a model (`UsesModels`).
+- `ModelIsOnTheList(allowed, providerModel)` is public, unchanged: how the kit reads a model list (commas or white
+  space between entries, an exact id or a prefix ending in `*`, an empty list allows every model).
+
 ## 3.11.0
 - A cache breakpoint lasts five minutes or an hour (`LlmCacheLifetime.FiveMinutes`, `OneHour`): `LlmMessage.CacheLifetime`,
   `LlmSystemSegment.CacheLifetime` and `LlmRequest.CacheToolsLifetime`. A system segment can ask for a breakpoint of its

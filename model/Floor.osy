@@ -65,7 +65,8 @@ void GiveBackOrgTokens(LlmAdmission admission) {
 /// a prefix ending in `*`. An empty list allows every model. Compared exactly: a model id the list does not spell is
 /// outside it. `osy validate` warns early with a C# twin (OrgPolicyControls.ModelIsOnTheList); the two are held together by
 /// OrgPolicyControlsTests.ModelIsOnTheList_ReadsTheListAsTheLlmKitDoes, which pins this function's text: change both.
-bool ModelIsOnTheList(string allowed, string providerModel) {
+/// Public so code that keeps a list of its own reads it the same way: `ModelIsOnTheList("claude-haiku-*", "claude-haiku-4-5")`.
+public bool ModelIsOnTheList(string allowed, string providerModel) {
   var entries = allowed.Replace(",", " ").Replace("\t", " ").Replace("\r", " ").Replace("\n", " ").Split(" ")
     .Where(e => e != "").ToList();
   if (entries.Count == 0) { return true; }
@@ -77,6 +78,15 @@ bool ModelIsOnTheList(string allowed, string providerModel) {
     }
   }
   return false;
+}
+
+/// Whether the organisation's model list in force (`AllowedModelsInForce`) has `model` on it, read as a call's
+/// admission reads it (`OrgPolicyAdmits`) — for code that checks a model before it starts work that will call it. Only
+/// a read: it records, reserves and refuses nothing, and every call is still judged at its admission. Answered to
+/// whoever may call a model.
+[Authorize(UsesModels)]
+public bool ModelAllowedByOrganization(LlmModel model) {
+  return ModelIsOnTheList(AllowedModelsInForce(), model.ProviderModel());
 }
 
 /// ⭐ THE ORGANISATION'S FLOOR AT ONE CANDIDATE'S ADMISSION. A model outside the list is recorded on the meter as

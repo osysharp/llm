@@ -274,7 +274,9 @@ organization's value, whatever `app.Llm` assigns:
 - `AllowedModels` (a lock): the provider models a call may be sent to, separated by commas or spaces — an exact id
   (`claude-haiku-4-5`) or a prefix ending in `*` (`claude-haiku-*`). Empty: any model. A candidate outside it is never
   sent, whatever your router ordered; the walk goes on to the next one, and a call none inside the list served is
-  refused (`PolicyRefused`, key `Osysharp.Llm.LlmSetup.AllowedModels`).
+  refused (`PolicyRefused`, key `Osysharp.Llm.LlmSetup.AllowedModels`). `ModelAllowedByOrganization(model)` reads
+  the list in force as admission does, for a check before work starts; it refuses nothing, and each call is still
+  judged. `ModelIsOnTheList(allowed, providerModel)` reads any list the same way.
 - `MonthlyTokens` (a range): the most tokens your calls may use in a calendar month (UTC) — prompt, answer and cache, as
   the provider reports them. Each call reserves its prompt (as the kit counts it from the request it sends) and the most
   its answer may run to (the call's `MaxTokens`, else the model's `MaxOutputTokens`, else 4096 — and that bound is what
