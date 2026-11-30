@@ -419,17 +419,21 @@ List<LlmBreakpointAsked> BreakpointsAsked(LlmRequest request) {
   return found;
 }
 
-/// ⭐ WHAT IS WRONG WITH A REQUEST'S CACHE BREAKPOINTS, in words — "" when nothing is. A request asks for at most four
-/// (`CacheTools`, a segment's and a message's `CacheBreakpoint`; the end of a cacheable tier is placed only in a slot that
-/// is left); and, in the order a provider reads it — tools, system, messages — every breakpoint that lasts an hour comes
-/// before every one that lasts five minutes, the end of a cacheable tier among them (`LlmCacheLifetime`). A provider
-/// answers a request that breaks either with an error; this says so before anything is sent.
+/// ⭐ WHAT IS WRONG WITH A REQUEST'S CACHE BREAKPOINTS, in words — "" when nothing is. It judges the breakpoints the
+/// request ASKS FOR (`CacheTools`, a segment's and a message's `CacheBreakpoint`), which every provider that caches sends
+/// as asked: at most four of them, and in the order a provider reads them — tools, system, messages — every one that
+/// lasts an hour before every one that lasts five minutes (`LlmCacheLifetime`). A provider answers a request that breaks
+/// either with an error; this says so before anything is sent.
+///
+/// ⚑ THE END OF A CACHEABLE TIER IS NOT JUDGED HERE: the provider places it only where it fits — what it covers is long
+/// enough for its model, a slot of the four is left, and its lifetime keeps this order (Anthropic's `SegmentBreakpoints`)
+/// — so the breakpoints judged are the ones that go out, whatever the model.
 ///
 /// What every call is held to as it leaves (`Llm.Complete`, `Llm.Stream`), and what work that builds its requests from
 /// an app's tiers and messages asks before it starts.
 public string CacheOrderProblem(LlmRequest request) {
-  var asked = BreakpointsAsked(request);
-  var explicitly = asked.Count(b => b.Asked);
+  var asked = BreakpointsAsked(request).Where(b => b.Asked).ToList();
+  var explicitly = asked.Count;
   if (explicitly > 4) {
     return $"The request asks for {explicitly} cache breakpoints, and a request carries at most 4 (after the tools, on system "
       + "segments and on messages, together).";

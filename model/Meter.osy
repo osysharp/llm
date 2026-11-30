@@ -120,6 +120,8 @@ public entity ModelPrice {
   [Immutable, Min(0)] decimal Input = 0;
   [Immutable, Min(0)] decimal Output = 0;
   [Immutable, Min(0)] decimal CacheRead = 0;
+  /// A million tokens written to the cache to last five minutes. Always stored: `SetModelPrice` writes 1.25 times `Input`
+  /// when not told (a row written before 3.11.0 holds `Input` there, as it was set then, and keeps it).
   [Immutable, Min(0)] decimal CacheWrite = 0;
   /// A million tokens written to the cache to last an hour. Null on a row set before the price book kept it: twice
   /// `Input`, as `SetModelPrice` sets it.
@@ -135,17 +137,19 @@ public entity ModelPrice {
   }
 }
 
-/// From `from` on (now, when null), a million tokens on `model` cost this many US dollars. Cached reads and writes
-/// that last five minutes cost what `input` does unless said, and writes that last an hour (`cacheWriteHour`) twice
-/// `input`; a thousand uses of the provider's web search (`webSearch`) and web fetch (`webFetch`) cost nothing unless
-/// said. Earlier calls keep the price they were made at.
+/// From `from` on (now, when null), a million tokens on `model` cost this many US dollars. Cached reads cost what
+/// `input` does unless said; cache writes that last five minutes (`cacheWrite`) 1.25 times `input`, and writes that last
+/// an hour (`cacheWriteHour`) twice `input` — Anthropic's rates, and never less than a provider that writes the cache may
+/// bill; a thousand uses of the provider's web search (`webSearch`) and web fetch (`webFetch`) cost nothing unless said.
+/// Earlier calls keep the price they were made at, and a row already in the price book keeps the prices it was written
+/// with.
 [Server, Authorize(ManagesModelSpend)]
 public void SetModelPrice(string model, decimal input, decimal output, decimal? cacheRead = null, decimal? cacheWrite = null,
                           DateTime? from = null, decimal webSearch = 0, decimal webFetch = 0, decimal? cacheWriteHour = null) {
   if (model.Trim() == "") { throw new ValidationException("Name the model the price is for — the app's own name for it."); }
   new ModelPrice {
     Model = model, From = from ?? DateTime.UtcNow, Input = input, Output = output,
-    CacheRead = cacheRead ?? input, CacheWrite = cacheWrite ?? input, CacheWriteHour = cacheWriteHour ?? input * 2,
+    CacheRead = cacheRead ?? input, CacheWrite = cacheWrite ?? input * 1.25m, CacheWriteHour = cacheWriteHour ?? input * 2,
     WebSearch = webSearch, WebFetch = webFetch,
   };
 }

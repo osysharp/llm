@@ -38,7 +38,9 @@ public class LlmPrice {
   /// Null: the same as `Input`.
   public decimal? CacheRead;
   /// A million prompt tokens WRITTEN to the cache — a little more than `Input` on providers that charge for it.
-  /// Null: the same as `Input`. A breakpoint that lasts five minutes writes at this price.
+  /// Null: 1.25 times `Input`, Anthropic's rate, so a write is never priced below what a provider may bill for it; a
+  /// provider that charges nothing more for writes is priced exactly by setting this to `Input`. A breakpoint that lasts
+  /// five minutes writes at this price.
   public decimal? CacheWrite;
   /// A million prompt tokens written to the cache to last AN HOUR (`LlmCacheLifetime.OneHour`) — twice `Input` on
   /// Anthropic, the provider that writes them. Null: twice `Input`.
@@ -79,7 +81,7 @@ public class LlmModel {
   public string ProviderModel() { return Model; }
   public LlmPricePoint DeclaredPrice() {
     return new LlmPricePoint { Input = Price.Input, Output = Price.Output,
-                               CacheRead = Price.CacheRead ?? Price.Input, CacheWrite = Price.CacheWrite ?? Price.Input,
+                               CacheRead = Price.CacheRead ?? Price.Input, CacheWrite = Price.CacheWrite ?? Price.Input * 1.25m,
                                CacheWriteHour = Price.CacheWriteHour ?? Price.Input * 2,
                                WebSearch = Price.WebSearch, WebFetch = Price.WebFetch };
   }

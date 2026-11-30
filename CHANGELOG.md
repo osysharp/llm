@@ -5,8 +5,12 @@
   `LlmSystemSegment.CacheLifetime` and `LlmRequest.CacheToolsLifetime`. A system segment can ask for a breakpoint of its
   own (`LlmSystemSegment.CacheBreakpoint`), one of the request's four.
 - `Llm.Complete` and `Llm.Stream` refuse, before anything is routed, reserved or sent (`ArgumentException`), a request
-  that asks for more than four breakpoints or puts one that lasts an hour after one that lasts five minutes (tools, then
-  system, then messages). `CacheOrderProblem(request)` says what is wrong in words, or "".
+  that asks for more than four breakpoints or puts one it asks for that lasts an hour after one that lasts five minutes
+  (tools, then system, then messages). `CacheOrderProblem(request)` says what is wrong in words, or "". The end of a
+  cacheable tier is not judged: the provider places it only where it keeps the order.
+- A cache write that lasts five minutes costs 1.25 times `Input` when its price is not said (`LlmPrice.CacheWrite`,
+  `SetModelPrice`'s `cacheWrite`), Anthropic's rate; it was `Input`. A price-book row already written keeps its prices;
+  set `cacheWrite` to `Input` for a provider that charges nothing more for writes.
 - An hour's cache write has its own price: `LlmPrice.CacheWriteHour`, `SetModelPrice(…, cacheWriteHour:)` and the price
   book's `ModelPrice.CacheWriteHour`; twice `Input` when not said (a price-book row from before reads so too). The
   provider reports how many writes last an hour (`LlmResponse.CacheCreationHourTokens`, the same on `MessageComplete`),
