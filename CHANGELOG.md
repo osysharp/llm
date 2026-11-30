@@ -1,5 +1,11 @@
 # Osysharp.Llm — changes
 
+## 3.10.0
+- `RequireServerToolsAllowed(tools)`: the organization's web-tools lock and domain list judged for a list of
+  `LlmServerTool` before any request is made, refusing (`PolicyRefused`) as a request offering them would be.
+- `ScriptedModel` streams a scripted answer's provider blocks (`ProviderBlock` events) and fills
+  `MessageComplete.Content` and the web search and fetch counts, as a real provider does.
+
 ## 3.7.0
 - A request can offer the provider's own web search and web fetch (`LlmRequest.ServerTools`, one `LlmServerTool` each:
   `MaxUses`, `AllowedDomains` or `BlockedDomains`). The answer carries the provider's own blocks (`ServerToolUse`,

@@ -18,7 +18,10 @@ public class ScriptedModel : ILlmClient, IDecisionModel {
 
   internal LlmResponse Complete(LlmRequest request) { return ScriptedAnswer(Name, request); }
 
-  /// The scripted answer, a text block at a time, then the closing event with its counts.
+  /// The scripted answer as a provider streams it: a text block at a time, each tool call as its three events, each
+  /// block the provider makes for itself (`ServerToolUse`, `ServerToolResult`, `Thinking`) whole as a `ProviderBlock` —
+  /// then the closing event with its counts and, as a provider that makes such blocks does, the whole answer
+  /// (`MessageComplete.Content`), a copy of what the script said, in order.
   internal stream<LlmStreamEvent> Stream(LlmRequest request) {
     var answer = ScriptedAnswer(Name, request);
     foreach (var block in answer.Content) {
@@ -28,11 +31,15 @@ public class ScriptedModel : ILlmClient, IDecisionModel {
         yield return new LlmStreamEvent { Kind = LlmStreamEventKind.ToolUseStart, ToolUseId = block.ToolUseId, ToolName = block.ToolName };
         yield return new LlmStreamEvent { Kind = LlmStreamEventKind.ToolInputDelta, ToolUseId = block.ToolUseId, InputDelta = block.InputJson ?? "{}" };
         yield return new LlmStreamEvent { Kind = LlmStreamEventKind.ToolUseEnd, ToolUseId = block.ToolUseId };
+      } else if (block.Kind == LlmBlockKind.ServerToolUse || block.Kind == LlmBlockKind.ServerToolResult || block.Kind == LlmBlockKind.Thinking) {
+        yield return new LlmStreamEvent { Kind = LlmStreamEventKind.ProviderBlock, Block = block };
       }
     }
     yield return new LlmStreamEvent {
       Kind = LlmStreamEventKind.MessageComplete, StopReason = answer.StopReason, InputTokens = answer.InputTokens,
       OutputTokens = answer.OutputTokens, CacheCreationTokens = answer.CacheCreationTokens, CacheReadTokens = answer.CacheReadTokens,
+      WebSearches = answer.WebSearches, WebFetches = answer.WebFetches,
+      Content = JsonSerializer.Deserialize<List<LlmContentBlock>>(JsonSerializer.Serialize(answer.Content)),
     };
   }
 

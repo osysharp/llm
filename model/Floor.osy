@@ -364,6 +364,23 @@ internal void RequireProviderWebToolsAllowed(LlmRequest request) {
   request.ServerTools = sent;
 }
 
+/// ⭐ WHETHER THESE PROVIDER TOOLS MAY BE OFFERED AT ALL — asked before work that would offer them on every call starts
+/// (an agent's or a skill's `ModelNeeds.ServerTools`), so it is refused before anything is written or sent rather than
+/// on its first call. The same floor every call that offers them meets (`RequireProviderWebToolsAllowed`), judged on a
+/// copy: refused `PolicyRefused` when the organization has switched them off, or when its domain list leaves a tool no
+/// domain; `ArgumentException` for a tool a provider could not be sent. Nothing is sent, and `tools` is not changed.
+/// Each call that offers them is still judged as it leaves.
+[Authorize(UsesModels)]
+public void RequireServerToolsAllowed(List<LlmServerTool> tools) {
+  if (tools.Count == 0) { return; }
+  var probe = new LlmRequest();
+  foreach (var tool in tools) {
+    probe.ServerTools.Add(new LlmServerTool { Kind = tool.Kind, MaxUses = tool.MaxUses,
+      AllowedDomains = tool.AllowedDomains.ToList(), BlockedDomains = tool.BlockedDomains.ToList() });
+  }
+  RequireProviderWebToolsAllowed(probe);
+}
+
 /// The call is refused: no candidate inside the organisation's model list served it.
 void RefuseOutsideTheList(string models) {
   OrgPolicy.Refuse("Osysharp.Llm.LlmSetup.AllowedModels", models);
