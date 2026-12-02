@@ -317,6 +317,50 @@ void a_call_made_somewhere_else_is_recorded_on_the_meter_as_it_was_measured_ther
   runas (Tove) { Assert.Equal(2, ModelCall.Count()); }
 }
 
+/// ⭐ PLATFORM-917. What a host measured of a session reaches the meter whole: its cache writes — those that last an hour
+/// at the hour's price — and its largest turn (`PeakContextTokens`). And the price book holds what a model is beside what
+/// it costs: the hour's write price and its input window, read back as one answer (`InputWindowOf`) — the price book's
+/// row, else the app's declaration, else the provider's — and kept when a new price says nothing of it.
+[Test(Bank)]
+void the_price_book_holds_a_models_window_and_a_call_from_elsewhere_its_writes_and_largest_turn() {
+  runas (Tove) {
+    SetModelPrice("claude-opus-5-5", 5, 25, cacheRead: 0.5m, cacheWrite: 6.25m, cacheWriteHour: 10, inputWindow: 1000000);
+    UnitOfWork.Commit();
+    var id = RecordOutsideModelCall(new OutsideModelCall { Model = "claude-opus-5-5", InputTokens = 1000, OutputTokens = 100,
+      CacheWriteTokens = 3000, CacheWriteHourTokens = 2000, PeakContextTokens = 122050, Account = "host-2 / Max B" });
+    UnitOfWork.Commit();
+    var row = ModelCall.Single(c => c.Call == id);
+    Assert.Equal(122050, row.PeakContextTokens);
+    Assert.Equal(3000, row.CacheWriteTokens);
+    Assert.Equal(2000, row.CacheWriteHourTokens);
+    // 1000 in at $5, 100 out at $25, 1000 written for five minutes at $6.25 and 2000 for an hour at $10, a million each.
+    Assert.Equal(33750, row.CostMicros);
+    Assert.Equal(1000000, InputWindowOf("claude-opus-5-5"));
+    Assert.Throws<ValidationException>(() => RecordOutsideModelCall(new OutsideModelCall { Model = "Small", PeakContextTokens = -1 }));
+    Assert.Throws<ValidationException>(() => SetModelPrice("Small", 1, 5, inputWindow: -1));
+
+    // A new price that says nothing of the window keeps it; one that says 0 leaves it to nobody here.
+    SetModelPrice("claude-opus-5-5", 6, 30);
+    UnitOfWork.Commit();
+    Assert.Equal(1000000, InputWindowOf("claude-opus-5-5"));
+    Assert.Equal(6m, PriceOf("claude-opus-5-5").Input);
+    SetModelPrice("claude-opus-5-5", 6, 30, inputWindow: 0);
+    UnitOfWork.Commit();
+    Assert.Equal(0, InputWindowOf("claude-opus-5-5"));
+
+    // A model the bank declares: its own declaration over its provider's; its provider's when it declares none; the
+    // price book's row over both.
+    Assert.Equal(200000, InputWindowOf("Large"));
+    Assert.Equal(128000, InputWindowOf("Small"));
+    SetModelPrice("Large", 10, 50);
+    UnitOfWork.Commit();
+    Assert.Equal(200000, InputWindowOf("Large"));
+    SetModelPrice("Small", 1, 5, inputWindow: 400000);
+    UnitOfWork.Commit();
+    Assert.Equal(400000, InputWindowOf("Small"));
+  }
+}
+
 /// The bank, and two stewards — each looking after one lot.
 [TestFixture]
 void Stewards() {
@@ -373,6 +417,86 @@ void a_new_price_applies_from_its_moment_and_a_call_keeps_the_price_it_was_made_
     Assert.Null(rows[0].Price);
     Assert.Equal(2m, rows[1].Price!.Input);
     Assert.Equal(4m, rows[3].Price!.Input);
+  }
+}
+
+/// ⭐ PLATFORM-982. What a call of a size holds, asked with token counts and no request (`Llm.ReserveFor(promptTokens,
+/// answerTokens, model, key?)`): exactly what a call with a prompt of that size and that answer bound holds on the meter,
+/// on a model's own client and on a key. The large model's provider says nothing of its cache, so its prompt is held at
+/// the dearest write — the hour's, twice its $10 input. An answer of 0 is the model's bound; a count below 0 is refused.
+[Test(Bank)]
+[runas(Tove)]
+void reserve_for_tokens_is_what_a_call_of_that_size_holds() {
+  ScriptedAnswer.Stub((model, request) => Scripted.Text("Beans.", 10, 1));
+  var request = RequestOf("Summarise this grower's note: " + SeedLot.Single(l => l.Code == "A1").Note);
+  request.MaxTokens = 300;
+  var prompt = EstimateTokens(request);
+
+  var held = Llm.ReserveFor(prompt, 300, "Large");
+  Assert.Equal(prompt * 20 + 300 * 50, held);
+  var answered = await Llm.Complete(request, new LlmCall { Model = "Large" });
+  Assert.Equal(held, ModelCall.Single(c => c.Call == answered.Call).ReservedMicros);
+
+  var keyed = await Llm.Complete(request, new LlmCall { Model = "Small", Key = "fund" });
+  Assert.Equal(Llm.ReserveFor(prompt, 300, "Small", "fund"), ModelCall.Single(c => c.Call == keyed.Call).ReservedMicros);
+
+  Assert.Equal(Llm.ReserveFor(prompt, 1000, "Large"), Llm.ReserveFor(prompt, 0, "Large"));
+  Assert.Throws<ArgumentException>(() => Llm.ReserveFor(-1, 300, "Large"));
+}
+
+/// ⭐ PLATFORM-1011. A scripted model that declares it caches nothing (`ScriptedModel.Caching`, `LlmCacheKind.Never`)
+/// holds its prompt at `Input`: the plain model's price says a write would cost $12.50 and an hour's $20 a million, and
+/// neither is held. The large model's provider says nothing of its cache, so the same size is held at its dearest write,
+/// twice its $10 input. A price that leaves the cache rates unsaid, on a model that caches nothing, takes `Input` for them.
+[Test(Bank)]
+[runas(Tove)]
+void a_scripted_model_that_caches_nothing_reserves_no_cache_write() {
+  Assert.Equal(LlmCacheKind.Never, App.Setting<LlmSetup>().Models.First(m => m.Name == "Plain").Caching().Kind);
+  Assert.Equal(4000 * 10 + 300 * 50, Llm.ReserveFor(4000, 300, "Plain"));
+  Assert.Equal(4000 * 20 + 300 * 50, Llm.ReserveFor(4000, 300, "Large"));
+
+  SetModelPrice("Plain", 3, 15);
+  UnitOfWork.Commit();
+  var price = ModelPrice.Single(p => p.Model == "Plain");
+  Assert.Equal(3m, price.CacheWrite ?? 0);
+  Assert.Equal(3m, price.CacheWriteHour ?? 0);
+  Assert.Equal(4000 * 3 + 300 * 15, Llm.ReserveFor(4000, 300, "Plain"));
+}
+
+/// ⭐ PLATFORM-982. A model change and its price, made in one unit of work. The catalogue's model is a setting the
+/// treasurer changes (its provider id is the newest choice's, read as stored, worked out in the caller's unit of work). A
+/// price that leaves a cache rate to the provider must read the app's models, which cannot be read while the change is
+/// unsaved: it is refused in words that say what to do — a `ConflictException`, never a fault — and nothing is written.
+/// A price that says every cache rate reads nothing of them, so it is saved after the unsaved change as well as before;
+/// and once the change is saved, a price that leaves its rates to the provider goes in too.
+[Test(Bank)]
+void a_price_set_right_after_a_model_change_is_saved_or_refused_in_plain_words() {
+  runas (Tove) {
+    // The change, then its price with every rate said — Foundry's order before it had to turn it round.
+    new CatalogueModelChoice { Number = 1, Model = "scripted-catalogue-2" };
+    SetModelPrice("Catalogue", 3, 15, cacheRead: 0.3m, cacheWrite: 3.75m, cacheWriteHour: 6);
+    UnitOfWork.Commit();
+    Assert.Equal("scripted-catalogue-2", CatalogueModelId());
+    var first = ModelPrice.Single(p => p.Model == "Catalogue");
+    Assert.Equal(3m, first.Input);
+    Assert.Equal(6m, first.CacheWriteHour ?? 0);
+
+    // The next change, then a price that leaves its rates to the provider: refused, saying what to do, nothing written.
+    // (Caught with try, not Assert.Throws: a read-via refusal does not fire inside a deferred Assert.Throws block.)
+    new CatalogueModelChoice { Number = 2, Model = "scripted-catalogue-3" };
+    var said = "";
+    try { SetModelPrice("Catalogue", 4, 20); } catch (ConflictException e) { said = e.Message; }
+    Assert.Equal("The price of Catalogue leaves its cache rates to be read from how its provider caches it, and the "
+      + "app's models (app.Llm) cannot be read now. Give cacheRead, cacheWrite and cacheWriteHour; or, if the app's models "
+      + "read a change this unit of work has not saved yet, set the price before that change or once it is saved.", said);
+    UnitOfWork.Commit();
+    Assert.Equal(1, ModelPrice.Count(p => p.Model == "Catalogue"));
+
+    // Once the change is saved, it goes in.
+    SetModelPrice("Catalogue", 4, 20);
+    UnitOfWork.Commit();
+    Assert.Equal("scripted-catalogue-3", CatalogueModelId());
+    Assert.Equal(2, ModelPrice.Count(p => p.Model == "Catalogue"));
   }
 }
 
@@ -463,6 +587,26 @@ void a_call_on_a_key_is_served_by_that_keys_client_and_recorded_on_it() {
   // A call that names no key is the model's own, as before: no key on its row.
   Assert.Equal("Small sent scripted-small", Summarise("beans"));
   Assert.Equal("", ModelCall.Single(c => c.Call != result.Call).Account);
+}
+
+/// ⭐ PLATFORM-982. Code that holds a key rather than a model asks the key what a model takes on it: the efforts its client
+/// sends the model and whether the model thinks (`LlmKey.EffortsOf`, `LlmKey.Thinks`) — the key's client's declaration,
+/// as `LlmModel.Efforts()` and `Thinks()` answer the model's own. The fund's client sends `Low` and `High` and thinks; the
+/// members' and the small model's own client send none and do not; a key with no client takes none.
+[Test(Bank)]
+void a_key_says_which_efforts_a_model_takes_on_it_and_whether_it_thinks() {
+  var keys = App.Setting<LlmSetup>().Keys;
+  var fund = keys.First(k => k.Id == "fund");
+  var members = keys.First(k => k.Id == "members");
+  Assert.Equal("Low,High", string.Join(",", fund.EffortsOf("scripted-small").Select(e => e.ToString())));
+  Assert.True(fund.Thinks("scripted-small"));
+  Assert.Equal(0, members.EffortsOf("scripted-small").Count);
+  Assert.False(members.Thinks("scripted-small"));
+  var small = App.Setting<LlmSetup>().Models.First(m => m.Name == "Small");
+  Assert.Equal(0, small.Efforts().Count);
+  Assert.False(small.Thinks());
+  Assert.Equal(0, new LlmKey { Id = "bare" }.EffortsOf("scripted-small").Count);
+  Assert.False(new LlmKey { Id = "bare" }.Thinks("scripted-small"));
 }
 
 /// A key the app does not hold is refused before anything happens: nothing held, nothing on the meter, no script

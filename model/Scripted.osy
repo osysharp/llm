@@ -35,6 +35,11 @@ public class ScriptedModel : ILlmClient, IDecisionModel {
         yield return new LlmStreamEvent { Kind = LlmStreamEventKind.ProviderBlock, Block = block };
       }
     }
+    var ending = ScriptedStreamEnding(Name);
+    if (ending == ScriptedEnding.Broken) {
+      throw new ExternalServiceException($"The scripted stream of '{Name}' broke part-way, as the test said.");
+    }
+    if (ending == ScriptedEnding.Unclosed) { yield break; }
     yield return new LlmStreamEvent {
       Kind = LlmStreamEventKind.MessageComplete, StopReason = answer.StopReason, InputTokens = answer.InputTokens,
       OutputTokens = answer.OutputTokens, CacheCreationTokens = answer.CacheCreationTokens, CacheReadTokens = answer.CacheReadTokens,
@@ -44,6 +49,34 @@ public class ScriptedModel : ILlmClient, IDecisionModel {
   }
 
   internal LlmDecision Decide(LlmDecisionRequest request) { return ScriptedDecision(Name, request); }
+
+  /// A script plays a provider that runs every one of its own tools, so a test of web search needs no real provider.
+  public List<LlmServerToolKind> ServerToolsOf(string model) { return [LlmServerToolKind.WebSearch, LlmServerToolKind.WebFetch]; }
+
+  /// The input window the script plays its provider declaring (`ILlmClient.InputWindowOf`). 0: it says none.
+  public int Window = 0;
+  public int InputWindowOf(string model) { return Window; }
+
+  /// The files the script plays its provider handing the model to read (`ILlmClient.FilesOf`): a picture and a PDF, until a
+  /// test's setup says fewer — `new ScriptedModel { Name = "Plain", Files = [] }` plays a model that reads none.
+  public List<LlmBlockKind> Files = [LlmBlockKind.Image, LlmBlockKind.Document];
+  public List<LlmBlockKind> FilesOf(string model) { return Files; }
+
+  /// The efforts the script plays its provider sending (`ILlmClient.EffortsOf`), lowest first, and whether it plays the
+  /// model thinking (`ILlmClient.Thinks`): none and no, until a test's setup says —
+  /// `new ScriptedModel { Name = "Deep", Efforts = [LlmEffort.Low, LlmEffort.High], Thinking = true }`.
+  public List<LlmEffort> Efforts = [];
+  public bool Thinking = false;
+  public List<LlmEffort> EffortsOf(string model) { return Efforts; }
+  public bool Thinks(string model) { return Thinking; }
+
+  /// How the script plays its provider caching (`ILlmClient.CachingOf`): saying nothing — so a prompt is reserved at the
+  /// dearest write a provider may bill, 2 times `Input` unless the price says less — until a test's setup says. A script
+  /// caches nothing, so a test that holds work to a tight limit says so:
+  /// `new ScriptedModel { Name = "Small", Caching = new LlmCaching { Kind = LlmCacheKind.Never } }` — its prompts are
+  /// reserved at `Input`, and the cache rates its price leaves unsaid are `Input`.
+  public LlmCaching Caching = new LlmCaching();
+  public LlmCaching CachingOf(string model) { return Caching; }
 }
 
 /// ⭐ WHETHER EVERY MODEL OF THE APP IS SERVED BY THE SCRIPT — false, until a test says so. An app whose `app.Llm` names
@@ -65,6 +98,20 @@ public LlmResponse ScriptedAnswer(string model, LlmRequest request) {
   throw new ExternalServiceException($"No answer is scripted for the model '{model}'. In the test, before the call: "
     + "`ScriptedAnswer.Stub((model, request) => Scripted.Text(\"…\"));`");
 }
+
+/// How a scripted stream ends (`ScriptedStreamEnding`).
+public enum ScriptedEnding {
+  /// With its closing event and the script's counts, as a provider's stream does.
+  Closed,
+  /// Without it, after the answer: the connection dropped, and no usage came.
+  Unclosed,
+  /// Failing part-way: the answer's events, then the provider's failure (`ExternalServiceException`).
+  Broken,
+}
+
+/// How the scripted model named `model`'s stream ends — `Closed`, until a test says otherwise, to play a stream that
+/// breaks: `ScriptedStreamEnding.Stub(model => ScriptedEnding.Broken);`.
+public ScriptedEnding ScriptedStreamEnding(string model) { return ScriptedEnding.Closed; }
 
 /// What the scripted decision model named `model` decides for `request`. A test says:
 /// `ScriptedDecision.Stub((model, request) => Scripted.Decision("\"High\"", 0.93m));`.

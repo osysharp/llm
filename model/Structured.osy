@@ -136,6 +136,11 @@ public LlmDecided DecideWith(LlmDecisionRequest decision, LlmCall call) {
     walk.PromptTokens = decides
       ? (decision.Question.Length + decision.Input.Length + decision.SchemaJson.Length + 3) / 4
       : EstimateTokens(chat);
+    // The chat request a chat model is sent may be written to its provider's cache (its instructions are `Shared`): held at
+    // that rate, as any call is. A model built to decide is sent no prompt to cache.
+    walk.WritesLong = !decides && HoldsCacheableContent(chat);
+    walk.WritesRound = !decides && OffersARound(chat);
+    walk.SendsNoPrompt = decides;
     var admission = KeyedAdmit(walk, ModelCallKind.Decide, name, model, facts, route, call, outTokens, key);
     if (admission.Refused.Refusal == LlmHoldRefusal.OverBudget) {
       route = KeyedStepDownOrStop(walk, admission.Refused, facts, key);
@@ -146,6 +151,7 @@ public LlmDecided DecideWith(LlmDecisionRequest decision, LlmCall call) {
 
     var started = DateTime.UtcNow;
     LlmDecision? made = null;
+    LlmResponse? chatAnswer = null;
     try {
       if (decides) {
         decision.Model = model.ProviderModel();
@@ -154,6 +160,7 @@ public LlmDecided DecideWith(LlmDecisionRequest decision, LlmCall call) {
         chat.Model = model.ProviderModel();
         chat.MaxTokens = outTokens;
         var response = EveryModelIsScripted() ? ScriptedAnswer(name, chat) : ClientOn(model, key).Complete(chat);
+        chatAnswer = response;
         made = DecisionFrom(response);
       }
     } catch (ExternalServiceException e) {
@@ -163,7 +170,11 @@ public LlmDecided DecideWith(LlmDecisionRequest decision, LlmCall call) {
       throw;
     }
     if (made != null) {
-      var cost = Served(admission, made!.InputTokens, made!.OutputTokens, 0, 0, started, null);
+      // A chat model's cache reads and writes are priced as reported, as any call's are — never left out of the bill.
+      var cost = chatAnswer == null
+        ? Served(admission, made!.InputTokens, made!.OutputTokens, 0, 0, started, null)
+        : Served(admission, made!.InputTokens, made!.OutputTokens, chatAnswer!.CacheReadTokens, chatAnswer!.CacheCreationTokens,
+                 started, null, 0, 0, chatAnswer!.CacheCreationHourTokens);
       return new LlmDecided { Decision = made!, Model = name, CostMicros = cost, Call = walk.Call };
     }
   }

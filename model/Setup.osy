@@ -35,15 +35,16 @@ public class LlmPrice {
   /// A million tokens of answer.
   public decimal Output = 0;
   /// A million prompt tokens READ from the provider's cache — a fraction of `Input` on every provider that has one.
-  /// Null: the same as `Input`.
+  /// Null: `Input` times the model's read factor, as its provider declares it (`LlmModel.Caching()`) — 0.1 on most
+  /// models; `Input` for a provider that declares none.
   public decimal? CacheRead;
-  /// A million prompt tokens WRITTEN to the cache — a little more than `Input` on providers that charge for it.
-  /// Null: 1.25 times `Input`, Anthropic's rate, so a write is never priced below what a provider may bill for it; a
-  /// provider that charges nothing more for writes is priced exactly by setting this to `Input`. A breakpoint that lasts
-  /// five minutes writes at this price.
+  /// A million prompt tokens WRITTEN to the cache for the provider's SHORT lifetime (Anthropic's five minutes, a round of
+  /// tools; OpenAI's 30 minutes). Null: `Input` times the provider's write factor for it (`LlmModel.Caching()`) — 1.25 on
+  /// Anthropic and on OpenAI's gpt-5.6 and later, 1 where writes cost nothing more; 1.25 for a provider that declares none,
+  /// so a write is never priced below what a provider may bill for it.
   public decimal? CacheWrite;
-  /// A million prompt tokens written to the cache to last AN HOUR (`LlmCacheLifetime.OneHour`) — twice `Input` on
-  /// Anthropic, the provider that writes them. Null: twice `Input`.
+  /// A million prompt tokens written for the provider's LONG lifetime (Anthropic's hour: `Shared` and `Session` content).
+  /// Null: `Input` times the provider's factor for it — 2 on Anthropic; 2 for a provider that declares none.
   public decimal? CacheWriteHour;
   /// A THOUSAND uses of the provider's web search (`LlmServerToolKind.WebSearch`), in US dollars — beside the tokens
   /// the results add to the prompt. 0: free.
@@ -51,6 +52,10 @@ public class LlmPrice {
   /// A thousand uses of its web fetch (`LlmServerToolKind.WebFetch`), in US dollars. 0: free — the pages it reads are
   /// priced as prompt tokens.
   public decimal WebFetch = 0;
+  /// ⭐ THE MODEL'S INPUT WINDOW: the most tokens one request to it may hold, prompt and cache together — not a price, kept
+  /// with it as the price book keeps it (`ModelPrice.InputWindow`). 0: not declared here — its provider's
+  /// (`ILlmClient.InputWindowOf`). Read back with `InputWindowOf(model)`.
+  public int InputWindow = 0;
 }
 
 /// One model the app has credentials for.
@@ -79,11 +84,24 @@ public class LlmModel {
   // the three facts a meter row needs are answered here, by the model itself.
   public string NameOf() { return Name; }
   public string ProviderModel() { return Model; }
+  /// The price it is declared at, what it leaves unsaid read from its provider's cache (`Caching()`): exact on every
+  /// provider that declares one.
   public LlmPricePoint DeclaredPrice() {
+    var caching = Caching();
     return new LlmPricePoint { Input = Price.Input, Output = Price.Output,
-                               CacheRead = Price.CacheRead ?? Price.Input, CacheWrite = Price.CacheWrite ?? Price.Input * 1.25m,
-                               CacheWriteHour = Price.CacheWriteHour ?? Price.Input * 2,
-                               WebSearch = Price.WebSearch, WebFetch = Price.WebFetch };
+                               CacheRead = Price.CacheRead ?? caching.DefaultCacheRead(Price.Input),
+                               CacheWrite = Price.CacheWrite ?? caching.DefaultCacheWrite(Price.Input),
+                               CacheWriteHour = Price.CacheWriteHour ?? caching.DefaultCacheWriteLong(Price.Input),
+                               WebSearch = Price.WebSearch, WebFetch = Price.WebFetch, InputWindow = DeclaredInputWindow() };
+  }
+
+  /// Its input window as the app's declaration says it (`LlmPrice.InputWindow`), else as its provider declares it for
+  /// `Model` (`ILlmClient.InputWindowOf`); 0 when neither says. The price book's row, when it says one, wins over both:
+  /// `InputWindowOf(model)` is the one answer.
+  public int DeclaredInputWindow() {
+    if (Price.InputWindow > 0) { return Price.InputWindow; }
+    var said = Client == null ? 0 : Client!.InputWindowOf(Model);
+    return said > 0 ? said : 0;
   }
   public bool Chats() { return Client != null; }
   public bool Decides() { return Decider != null; }
@@ -95,6 +113,21 @@ public class LlmModel {
 
   /// Whether it thinks on a call (`ILlmClient.Thinks`): adaptive thinking, the model deciding how much, up to the effort.
   public bool Thinks() { return Client != null && Client!.Thinks(Model); }
+
+  /// ⭐ HOW ITS PROMPTS ARE CACHED (`LlmCaching`), as its provider declares it for `Model` (`ILlmClient.CachingOf`): the
+  /// kind, the lifetimes and what a write for each costs, the shortest prefix that caches, and what a read costs. Kind
+  /// `None` for a model that only decides.
+  public LlmCaching Caching() { return Client == null ? new LlmCaching() : Client!.CachingOf(Model); }
+
+  /// ⭐ THE PROVIDER'S OWN TOOLS IT RUNS (`LlmServerToolKind`: web search, web fetch), as its provider declares them for
+  /// `Model` (`ILlmClient.ServerToolsOf`). Empty: none — a request that offers one is never sent to it. Empty too for a
+  /// model that only decides.
+  public List<LlmServerToolKind> ServerTools() { return Client == null ? [] : Client!.ServerToolsOf(Model); }
+
+  /// ⭐ THE FILES IT READS — `Image` (a picture), `Document` (a PDF) — as its provider declares them for `Model`
+  /// (`ILlmClient.FilesOf`). Empty: none — a request carrying one is never sent to it. Empty too for a model that only
+  /// decides.
+  public List<LlmBlockKind> Files() { return Client == null ? [] : Client!.FilesOf(Model); }
 }
 
 /// ⭐ ONE KEY THE APP HOLDS FOR A PROVIDER, by the app's own id for it — never the key itself: the client holds that.
@@ -123,6 +156,18 @@ public class LlmKey {
   public bool Chats() { return Client != null; }
   public bool Decides() { return Decider != null; }
   public bool Serves(string model) { return Models.Count == 0 || Models.Contains(model); }
+  /// How a call on this key caches `providerModel` — its client's declaration (`ILlmClient.CachingOf`).
+  public LlmCaching CachingOf(string providerModel) { return Client == null ? new LlmCaching() : Client!.CachingOf(providerModel); }
+  /// The provider's own tools a call on this key runs on `providerModel` — its client's declaration (`ILlmClient.ServerToolsOf`).
+  public List<LlmServerToolKind> ServerToolsOf(string providerModel) { return Client == null ? [] : Client!.ServerToolsOf(providerModel); }
+  /// The files a call on this key hands `providerModel` to read — its client's declaration (`ILlmClient.FilesOf`).
+  public List<LlmBlockKind> FilesOf(string providerModel) { return Client == null ? [] : Client!.FilesOf(providerModel); }
+  /// The efforts a call on this key sends `providerModel` (`LlmRequest.Effort`), lowest first — its client's declaration
+  /// (`ILlmClient.EffortsOf`), as `LlmModel.Efforts()` answers for a model's own client. Empty: none, or no client.
+  public List<LlmEffort> EffortsOf(string providerModel) { return Client == null ? [] : Client!.EffortsOf(providerModel); }
+  /// Whether `providerModel` thinks on a call on this key — its client's declaration (`ILlmClient.Thinks`), as
+  /// `LlmModel.Thinks()` answers for a model's own client.
+  public bool Thinks(string providerModel) { return Client != null && Client!.Thinks(providerModel); }
   public int Cap() { return MaxConcurrent; }
 }
 

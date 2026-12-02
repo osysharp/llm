@@ -1,0 +1,72 @@
+// The bank's designers read the meter — which calls were made, on which model, for what — and never what a call cost.
+// The kit lets them read the rows (`ReadsModelUsage`); the app narrows columns of the kit's own entity for them, with a
+// `partial entity` over it. A narrowing only ever takes away: the kit's floor still stands under it, and the kit's own
+// bookkeeping (holds, settling, budgets, anything that runs as the app) still reads what it needs.
+namespace SeedBank;
+
+using Osysharp.Llm;
+
+/// A designer: reads the meter, never the money.
+policy IsDesigner => Keeper.Any(k => k == user && k.Designer);
+
+partial entity ModelCall {
+  security {
+    // What a call cost is not a designer's to read — on any path.
+    deny read CostMicros when IsDesigner;
+    // What was held against the budgets for it is the treasurer's alone: a mask that names everybody but one role.
+    deny read ReservedMicros when !ManagesModelSpend;
+  }
+}
+
+/// Asks the app's own code — an `[On]` handler, which runs as the app, as a kit's bookkeeping does — what the meter
+/// held in all.
+[Event("Meter asked")]
+public sealed class MeterAsked { public string Why = ""; }
+
+[On] void HearMeterAsked(MeterAsked e) {
+  new Heard { What = "held in all", About = ModelCall.Sum(c => c.ReservedMicros).ToString() };
+}
+
+/// Which call a lot's summary came from — an app's own row that references the kit's, so a read can include it.
+entity LotCall {
+  [Required] SeedLot Lot;
+  [Required] ModelCall Call;
+  security { allow read, create when IsAuthenticated; }
+}
+
+/// What the meter cost in all, read by app code as its caller — an aggregate the database computes.
+long MeterTotal() { return ModelCall.Sum(c => c.CostMicros); }
+
+/// The meter's dear calls — a filter on the narrowed column.
+int DearCalls(long over) { return ModelCall.Count(c => c.CostMicros > over); }
+
+/// The cost of each lot's call, read through an include of the kit's row.
+long LotCallCosts() {
+  long total = 0;
+  foreach (var lc in LotCall.Include(l => l.Call).ToList()) { total = total + lc.Call.CostMicros; }
+  return total;
+}
+
+/// The same, two hops deep — the call and the price it was made at, in the one statement.
+long LotCallCostsWithPrice() {
+  long total = 0;
+  foreach (var lc in LotCall.Include(l => l.Call).Include(l => l.Call.Price).ToList()) { total = total + lc.Call.CostMicros; }
+  return total;
+}
+
+/// Lots whose call cost more than `over` — a filter through the reference.
+int LotsDearerThan(long over) { return LotCall.Count(l => l.Call.CostMicros > over); }
+
+/// The meter, live: a row per call, its model, what it was for, and what it cost — or that the cost is withheld.
+[Route("/meter")] [Authorize(ReadsModelUsage)] [Render(CSR)] [Title("The meter")]
+component MeterPage() {
+  live var calls = ModelCall.OrderBy(c => c.At).ToList();
+  render {
+    Stack(gap: 2, px: 4, py: 4, label: "The meter") {
+      Text("The meter");
+      foreach (var c in calls) {
+        Text(c.Model + " for " + c.Purpose + " — " + (Security.IsMasked(c.CostMicros) ? "cost withheld" : "cost " + c.CostMicros));
+      }
+    }
+  }
+}

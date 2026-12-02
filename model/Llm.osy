@@ -62,6 +62,33 @@ public class Llm {
     foreach (var e in StreamWith(request, call)) { yield return e; }
   }
 
+  /// ⭐ WHAT A CALL WOULD HOLD: what `Llm.Complete` / `Llm.Stream` reserve for `request` on the app's model `model` (by
+  /// its name), in millionths of a US dollar — the `ModelCall.ReservedMicros` that candidate's meter row would carry. The
+  /// same function the call reserves with, so an app that keeps a ceiling of its own asks this rather than copying the rule:
+  ///
+  ///     if (Llm.ReserveFor(request, "Designer") > ceiling) { … }
+  ///
+  /// `key` is the key the call runs on, by the app's id for it (`LlmCall.Key`): a key's client may cache otherwise than
+  /// the model's own, so a call on a key is held otherwise. Null: the key a call that names none runs on. A request out
+  /// of order is refused as the call refuses it (`CacheOrderProblem`, `ArgumentException`). Pure: it routes, holds,
+  /// records and sends nothing, and asks no budget or ceiling whether the call would be admitted.
+  public static long ReserveFor(LlmRequest request, string model, string? key = null) { return ReservationFor(request, model, key); }
+
+  /// ⭐ THE MOST A CALL OF THIS SIZE WOULD HOLD, with no request built: a prompt of `promptTokens` and an answer of up to
+  /// `answerTokens` (0: the model's `MaxOutputTokens`) on the app's model `model`, in millionths of a US dollar — the
+  /// prompt at the dearest rate its provider may write it to the cache, one round, none of the provider's own tools. What
+  /// a settings page shows beside a model or an answer length:
+  ///
+  ///     var most = Llm.ReserveFor(12000, 8000, "Designer");     // "One call may hold up to $0.27"
+  ///
+  /// A request whose prompt is that size and reused (`Shared` or `Session`) holds exactly this; one that reuses nothing
+  /// may hold less on a provider that caches only what it is told (Anthropic), and one that offers web search or fetch
+  /// holds more — ask with the request for those. `key` as above. A count below 0 is refused (`ArgumentException`).
+  /// Pure, like the form above.
+  public static long ReserveFor(int promptTokens, int answerTokens, string model, string? key = null) {
+    return ReservationForTokens(promptTokens, answerTokens, model, key);
+  }
+
   /// ⭐ A TYPED VALUE read out of text: the model is held to `T`'s own schema, and its answer is read as a `T`.
   ///
   ///     class Invoice { public string Supplier = ""; public decimal Total; public DateOnly? Due; }

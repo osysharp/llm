@@ -8,8 +8,8 @@ sent, the provider is called, the next model is tried when one fails, and a mete
 priced from your own price book, in millionths of a dollar.
 
 ```osy
-use Osysharp.Llm@3;
-use Osysharp.Models.Anthropic@1 { egress "api.anthropic.com"; }
+use Osysharp.Llm@4;
+use Osysharp.Models.Anthropic@2 { egress "api.anthropic.com"; }
 
 app.Secrets = [ new Secret("Anthropic") ];
 
@@ -58,10 +58,10 @@ It has no screens. It is the layer other packages and your own pages build on.
 | **Providers** | A provider is a class implementing `ILlmClient` (text and tools) or `IDecisionModel` (typed decisions). [`Osysharp.Models.Anthropic`](../anthropic), [`Osysharp.Models.OpenAi`](../openai) (and any endpoint that speaks its wire) and [`Osysharp.Models.Gemini`](../gemini) are three; an endpoint nobody ships support for is a class you write. |
 | **Routing** | `LlmSetup.Router` is an `ILlmRouter`: a pure function from the facts of a call (its kind, its step, its size, what it needs, what it may cost) to an ordered list of your models, with the reason each other one was dropped. A call site may ask for a model by name; that can only narrow what the router admits. With no router, a call goes to the model it asked for, or to `Default`. |
 | **Fallback** | The router's order is the fallback order. A provider that fails (an outage, a rate limit, an overload) is recorded and the next model is asked. A stream falls back until its first event; after that the answer is that model's. |
-| **Budgets** | `SetBudget("requester", "", LlmBudgetWindow.Day, 5m)` — five dollars a day for each person. A budget is for a scope: `app`, `requester`, `model`, or any scope a caller names on its calls (`task:8f1c…`, `agent:Screener`). Per day, per month or in total. A call that does not fit is refused before anything is sent (`LlmBudgetExceeded`) — or, when the budget or the call says `StepDown`, the router is asked again with what is left as the ceiling and a cheaper model serves. |
-| **The meter** | One `ModelCall` row per attempt: the model, the provider's id for it, the router's rule, the facts and the rejections as JSON, who asked, the scopes charged, the provider's token counts (cached reads and writes apart), the cost in millionths of a dollar and the price-book row it was priced from. Written once, never changed. `SpentOn("task:" + task.Id)` totals a scope. |
-| **Calls made elsewhere** | `RecordOutsideModelCall(new OutsideModelCall { Model, InputTokens, OutputTokens, CacheReadTokens, Cost, Account, At, Purpose, Scopes })` puts a call a host or another system ran on its own key on the meter, as it was measured there: a `ModelCall` with `Kind == Outside`, the account it ran on by name (`Account`, never the key), and when (`At`). `Cost` null: priced from the price book as it stood then. `SpentOn` and every reader by scope see it with the app's own calls. It counts against every budget an ordinary call with the same scopes falls under, in the period it ran in — after the fact: nothing is held and it is never refused; when it takes a budget past its limit the row's `Problem` says so, and the next ordinary call against that budget is refused. `LlmSpend.OutsideMicros` and `SpentFromOutsideIn(scope, subject, window)` say how much of a budget's use came from outside; charge a key's own calls and the calls recorded from it to one scope (`"key:" + name`) to give that key one budget. For whoever `RecordsModelCalls` admits, and the app's own code. |
-| **The price book** | `SetModelPrice("Fast", 0.10m, 0.50m)` — dollars per million tokens, from a moment on. A call keeps the price it was made at: re-pricing never rewrites what was spent. Until the book has a row, the price on the model's own declaration applies. |
+| **Budgets** | `SetBudget("requester", "", LlmBudgetWindow.Day, 5m)` — five dollars a day for each person. A budget is for a scope: `app`, `requester`, `model`, or any scope a caller names on its calls (`task:8f1c…`, `agent:Screener`). Per day, per month or in total. A call that does not fit is refused before anything is sent (`LlmBudgetExceeded`) — or, when the budget or the call says `StepDown`, the router is asked again with what is left as the ceiling and a cheaper model serves. Every change is kept with who made it and why (`SetBudget(…, why:)`, `LlmBudgetChange`). |
+| **The meter** | One `ModelCall` row per attempt: the model, the provider's id for it, the router's rule, the facts and the rejections as JSON, who asked, the scopes charged, the provider's token counts (cached reads and writes apart), the cost in millionths of a dollar and the price-book row it was priced from. Written once, never changed. `SpentOn("task:" + task.Id)` totals a scope. A stream that breaks — fails part-way or loses its closing event — is settled at the kit's estimate, never at 0: the prompt as reserved and the answer streamed so far, never more than was reserved (`Estimated`). |
+| **Calls made elsewhere** | `RecordOutsideModelCall(new OutsideModelCall { Model, InputTokens, OutputTokens, CacheReadTokens, CacheWriteTokens, CacheWriteHourTokens, PeakContextTokens, Cost, Account, At, Purpose, Scopes })` puts a call a host or another system ran on its own key on the meter, as it was measured there: a `ModelCall` with `Kind == Outside`, the account it ran on by name (`Account`, never the key), and when (`At`). `Cost` null: priced from the price book as it stood then. `SpentOn` and every reader by scope see it with the app's own calls. It counts against every budget an ordinary call with the same scopes falls under, in the period it ran in — after the fact: nothing is held and it is never refused; when it takes a budget past its limit the row's `Problem` says so, and the next ordinary call against that budget is refused. `LlmSpend.OutsideMicros` and `SpentFromOutsideIn(scope, subject, window)` say how much of a budget's use came from outside; charge a key's own calls and the calls recorded from it to one scope (`"key:" + name`) to give that key one budget. For whoever `RecordsModelCalls` admits, and the app's own code. |
+| **The price book** | `SetModelPrice("Fast", 0.10m, 0.50m)` — dollars per million tokens, from a moment on. A call keeps the price it was made at: re-pricing never rewrites what was spent. Until the book has a row, the price on the model's own declaration applies. It holds each model's input window too (`SetModelPrice(…, inputWindow:)`), read with `InputWindowOf(model)` — the book's, else the app's declaration, else the provider's. What a call would hold before it leaves: `Llm.ReserveFor(request, "Fast")`, or with counts alone, `Llm.ReserveFor(12000, 8000, "Fast")` — the most a call of that size holds, for a page that shows it. |
 | **Typed values** | `Llm.Extract<T>` sends `T`'s own schema (`Json.SchemaOf<T>()`, with the words you wrote on its members) and reads the answer as a `T`. An answer that is not the shape is sent back to the model once. |
 | **Typed decisions** | `Llm.Decide<T>` answers a `Decision<T>`: the value, a confidence, and whether that confidence is calibrated. A model built to decide (`LlmModel.Decider`) serves it when you have one; any chat model can stand in, and says its confidence is its own estimate. |
 | **Concurrency** | `LlmModel.MaxConcurrent` caps the calls on their way to one model; a call past the cap moves to the next candidate. |
@@ -248,6 +248,8 @@ Each of these is a test in the kit's test app:
 | What a budget has counted is changed only by the call path | `what_a_budget_has_counted_is_changed_only_by_the_call_path` |
 | Budgets are set only by who manages the spend, through `SetBudget` | `budgets_are_set_only_by_who_manages_the_spend_and_only_through_the_kit` |
 | Prices are set only by who manages the spend, through `SetModelPrice` | `prices_are_set_only_by_who_manages_the_spend_and_only_through_the_kit` |
+| Every budget change is kept with who made it and why, and nobody writes or rewrites one by hand | `every_budget_change_says_who_made_it_and_why` |
+| A stream that breaks is settled at an estimate, never at nothing, and never past its reservation | `a_stream_that_breaks_is_settled_at_an_estimate_never_at_nothing` |
 | A call is refused before anything is sent when its budget has no room | `a_call_that_does_not_fit_its_budget_is_refused_before_anything_is_sent` |
 | Calls racing for one budget take exactly what fits | `a_budget_reserves_atomically_under_parallel_calls` |
 | A limit a call carries is held the same way, and binds only the calls that carry it | `a_limit_a_call_carries_is_reserved_against_before_the_call_leaves`, `a_limit_binds_only_the_calls_that_carry_it` |
@@ -313,10 +315,12 @@ Each refusal is on the meter too, outcome `Refused`. Read `osy policy` before na
 | A negative or understated output bound cannot pass the ceiling | `a_negative_or_understated_output_bound_cannot_pass_the_ceiling` |
 | Calls started together cannot pass the ceiling between them | `calls_started_together_cannot_pass_the_ceiling_between_them` |
 | A stream you stop reading is counted at its reservation | `an_abandoned_stream_is_counted_at_its_reservation` |
+| A provider tool call that waits goes on only with its own tool offered | `a_waiting_provider_call_goes_on_only_with_its_own_tool_offered` |
+| A web fetch goes out bounded by what is held for it | `a_web_fetch_goes_out_bounded_by_what_is_held_for_it` |
 
 ## Its tests
 
-`kits/llm/tests` is a seed bank that reads the notes growers send in with their seed: 51 tests over three scripted
+`kits/llm/tests` is a seed bank that reads the notes growers send in with their seed: tests over scripted
 models and a small router of its own — the call path, the fallback walk, the price book, budgets under twelve
 simultaneous calls, typed extraction with its repair, and decisions from a decision model and from a chat model
 standing in.
@@ -327,7 +331,7 @@ osy test kits/llm/tests
 
 ## Source and package
 
-- Package: `Osysharp.Llm` — `use Osysharp.Llm@3;`
+- Package: `Osysharp.Llm` — `use Osysharp.Llm@4;`
 - Source: [`kits/llm`](.) — `model/Contract.osy` (providers), `Routing.osy`, `Setup.osy`, `Call.osy` (the call path),
   `Streaming.osy`, `Structured.osy` (extract, decide), `Budgets.osy`, `Meter.osy` (the meter and the price book),
   `Llm.osy` (the calls an app writes), `Scripted.osy` (the scripted model)
@@ -391,29 +395,27 @@ From [`tests/calls.test.osy`](tests/calls.test.osy).
 using Osysharp.Llm;
 using SeedBank;
 
-[Test(Bank)]
-void only_whoever_manages_spend_takes_a_person_off_the_meter_and_only_through_the_kit() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
-  runas (Omar) { Summarise("beans"); }
-  Background.Settle();
-  var omar = Omar.Id;
-  // A curator reads the meter and changes nothing on it; Omar himself does not either.
-  runas (Ines) { Assert.Denied(() => ForgetModelCallRequester(omar)); }
-  runas (Omar) { Assert.Denied(() => ForgetModelCallRequester(omar)); }
-  runas (Tove) {
-    // The treasurer may — through the kit, and no other way: a row rewritten by hand is refused.
-    Assert.Denied(() => { RewriteWhoAsked(ModelCall.Single(c => c.Requester == omar)); UnitOfWork.Commit(); });
-    UnitOfWork.Discard();
-    Assert.Equal(1, ModelCall.Count(c => c.Requester == omar));
-    // Positive control: the same treasurer, through the kit.
-    Assert.Equal(1, ForgetModelCallRequester(omar));
-    UnitOfWork.Commit();
-    Assert.Equal(0, ModelCall.Count(c => c.Requester == omar));
+[Test(Studio)]
+void a_designer_reads_the_calls_but_never_what_they_cost() {
+  OneCallForTheLot();
+  runas (Dana) {
+    var row = ModelCall.Single();
+    Assert.Equal("Small", row.Model);                    // the row is hers to read…
+    Assert.Equal(1000, row.InputTokens);
+    Assert.True(Security.IsMasked(row.CostMicros));      // …its cost is not
+    Assert.True(Security.IsMasked(row.ReservedMicros));
+    Assert.Equal(0, MeterTotal());                       // an aggregate is computed over what she may read
+    Assert.Equal(0, DearCalls(0));                       // a filter on the column matches as if it were null
+  }
+  runas (Ines) {                                         // the curator reads the same rows in full
+    Assert.False(Security.IsMasked(ModelCall.Single().CostMicros));
+    Assert.Equal(2000, MeterTotal());
+    Assert.Equal(1, DearCalls(0));
   }
 }
 ```
 
-From [`tests/forget.test.osy`](tests/forget.test.osy).
+From [`tests/designers.test.osy`](tests/designers.test.osy).
 
 ## Learn more
 

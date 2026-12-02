@@ -441,6 +441,81 @@ void a_provider_block_outside_the_models_turn_is_refused_even_with_web_tools_off
     "{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"EqoB\"}")));
 }
 
+/// ⛔ A provider tool call that waits is run by the provider when the request reaches it, so the request must offer THAT
+/// tool: a web fetch waiting on a request that offers web search alone would have the provider fetch for a tool the
+/// request never offered, outside the domains the floor wrote for it. Refused before anything is routed, held or sent;
+/// served when its own tool is offered. A waiting call the floor cannot name is refused too, and so are two calls under
+/// one id — or a fetch under a search's id would pass for the search that ran.
+[Test(Bank)]
+[runas(Ines)]
+void a_waiting_provider_call_goes_on_only_with_its_own_tool_offered() {
+  ScriptedAnswer.Stub((model, request) => {
+    new Heard { What = "asked", About = "" };
+    return Scripted.Text("Sow them in May.", 100, 20);
+  });
+  Assert.Equal("ArgumentException", AnswerOrRefusalOf(WithACallWaiting("web_fetch", LlmServerToolKind.WebSearch)));
+  Assert.Equal("ArgumentException", StreamedOrRefusalOf(WithACallWaiting("web_fetch", LlmServerToolKind.WebSearch)));
+  Assert.Equal("ArgumentException", AnswerOrRefusalOf(WithACallWaiting("web_search", LlmServerToolKind.WebFetch)));
+  Assert.Equal("ArgumentException", AnswerOrRefusalOf(WithACallWaiting("shell", LlmServerToolKind.WebSearch)));
+  // A call is told from another by its id: a fetch under the id of a search that ran never passes for that search.
+  Assert.Equal("ArgumentException", AnswerOrRefusalOf(WithAFetchUnderARanSearchsId()));
+  Assert.Equal("ArgumentException", StreamedOrRefusalOf(WithAFetchUnderARanSearchsId()));
+  Assert.Equal(0, Heard.Count(h => h.What == "asked"));
+  Assert.Equal(0, ModelCall.Count());
+
+  Assert.Equal("Sow them in May.", AnswerOrRefusalOf(WithACallWaiting("web_fetch", LlmServerToolKind.WebFetch)));
+  Assert.Equal("Sow them in May.", AnswerOrRefusalOf(WithACallWaiting("web_search", LlmServerToolKind.WebSearch)));
+  // The code a web tool filters its results with runs under either tool.
+  Assert.Equal("Sow them in May.", AnswerOrRefusalOf(WithACallWaiting("code_execution", LlmServerToolKind.WebSearch)));
+}
+
+/// ⛔ PLATFORM-967. A provider writes a call, runs it, then writes its result — so a call has run only when a result of
+/// its id, typed for its tool, comes AFTER it. A page read with its "result" placed in front of it, or answered by a
+/// search's result, has not run: it is waiting, and judged as a waiting call is — refused on a request that offers search alone, and refused by the organisation's lock with web
+/// tools off. The same blocks in the provider's order have run, and go back unchanged whatever the request offers.
+[Test(Bank)]
+[runas(Ines)]
+void a_provider_call_has_run_only_when_its_result_comes_after_it() {
+  ScriptedAnswer.Stub((model, request) => {
+    new Heard { What = "asked", About = "" };
+    return Scripted.Text("Sow them in May.", 100, 20);
+  });
+  Assert.Equal("ArgumentException", AnswerOrRefusalOf(WithAFetchsResultBeforeIt(true, [LlmServerToolKind.WebSearch])));
+  Assert.Equal("ArgumentException", StreamedOrRefusalOf(WithAFetchsResultBeforeIt(true, [LlmServerToolKind.WebSearch])));
+  // A search's result under the page read's id, after it, is not the read's result: the read is still waiting.
+  Assert.Equal("ArgumentException", AnswerOrRefusalOf(WithAFetchAnsweredByASearchsResult()));
+  Assert.Equal(0, Heard.Count(h => h.What == "asked"));
+  Assert.Equal("Sow them in May.", AnswerOrRefusalOf(WithAFetchsResultBeforeIt(false, [LlmServerToolKind.WebSearch])));
+
+  ProviderWebToolsInForce.Stub(() => false);
+  Assert.Equal("PolicyRefused", AnswerOrRefusalOf(WithAFetchsResultBeforeIt(true, [])));
+  Assert.Equal("PolicyRefused", StreamedOrRefusalOf(WithAFetchsResultBeforeIt(true, [])));
+  Assert.Equal(1, Heard.Count(h => h.What == "asked"));
+  Assert.Equal("Sow them in May.", AnswerOrRefusalOf(WithAFetchsResultBeforeIt(false, [])));
+  Assert.Equal(2, ModelCall.Count());
+}
+
+/// ⛔ PLATFORM-906. A page read is bounded by what is held for it: a web fetch always goes out with the bound each use is
+/// reserved at — 5000 tokens unless the request says more — so a long page is cut there instead of costing more than was
+/// held. A longer bound is held for every round a paused turn may take (six times the difference, at the small model's
+/// dearest prompt rate, $2 a million). A search cannot be bounded, and saying one is refused.
+[Test(Bank)]
+[runas(Ines)]
+void a_web_fetch_goes_out_bounded_by_what_is_held_for_it() {
+  ScriptedAnswer.Stub((model, request) => {
+    new Heard { What = "bound", About = request.ServerTools[0].MaxContentTokens.ToString() };
+    return Scripted.Text("Sow them in May.", 100, 20);
+  });
+  Assert.Equal("Sow them in May.", AnswerOrRefusalOf(Fetching(0)));
+  Assert.Equal("Sow them in May.", StreamedOrRefusalOf(Fetching(20000)));
+  Assert.Equal("20000,5000", string.Join(",", Heard.Where(h => h.What == "bound").OrderBy(h => h.About).ToList().Select(h => h.About).ToList()));
+  Assert.Equal(180000, Llm.ReserveFor(Fetching(20000), "Small") - Llm.ReserveFor(Fetching(0), "Small"));
+  Assert.Equal(Llm.ReserveFor(Fetching(5000), "Small"), Llm.ReserveFor(Fetching(0), "Small"));
+
+  Assert.Equal("ArgumentException", AnswerOrRefusalOf(Fetching(100, LlmServerToolKind.WebSearch)));
+  Assert.Equal("ArgumentException", AnswerOrRefusalOf(Fetching(-1)));
+}
+
 /// ⛔ The month's ceiling is asked for the whole prompt and every round the call may take: what a provider made and the
 /// bank hands back (a long thinking block) is prompt, and a request offering the provider's tools may be continued after
 /// a pause, each round sending the prompt again — both are reserved, so both are refused where they could pass it.

@@ -6,10 +6,11 @@ using SeedBank;
 app.Llm = new LlmSetup {
   Models = [
     // Small and cheap; large and dear; and a model built to decide, which does not chat.
-    new LlmModel { Name = "Small",  Client = new ScriptedModel { Name = "Small" }, Model = "scripted-small",
+    // The small one's provider says its input window; the bank declares the large one's itself.
+    new LlmModel { Name = "Small",  Client = new ScriptedModel { Name = "Small", Window = 128000 }, Model = "scripted-small",
                    Price = new LlmPrice { Input = 1, Output = 5 }, MaxOutputTokens = 1000 },
-    new LlmModel { Name = "Large",  Client = new ScriptedModel { Name = "Large" }, Model = "scripted-large",
-                   Price = new LlmPrice { Input = 10, Output = 50, CacheRead = 1 }, MaxOutputTokens = 1000 },
+    new LlmModel { Name = "Large",  Client = new ScriptedModel { Name = "Large", Window = 64000 }, Model = "scripted-large",
+                   Price = new LlmPrice { Input = 10, Output = 50, CacheRead = 1, InputWindow = 200000 }, MaxOutputTokens = 1000 },
     new LlmModel { Name = "Sorter", Decider = new ScriptedModel { Name = "Sorter" }, Model = "scripted-sorter",
                    Price = new LlmPrice { Input = 0.05m, Output = 0 } },
     new LlmModel { Name = "Narrow", Client = new ScriptedModel { Name = "Narrow" }, Model = "scripted-narrow",
@@ -18,13 +19,22 @@ app.Llm = new LlmSetup {
     // read off it.
     new LlmModel { Name = "Liar", Client = new ScriptedModel { Name = "Liar" }, Model = "scripted-liar",
                    Price = new LlmPrice { Input = 1, Output = 5 }, MaxOutputTokens = -1000000 },
+    // The catalogue's model, which the treasurer changes: its provider id is the newest choice's, read as stored
+    // (tests/model/choices.osy).
+    new LlmModel { Name = "Catalogue", Client = new ScriptedModel { Name = "Catalogue" }, Model = CatalogueModelId(),
+                   Price = new LlmPrice { Input = 1, Output = 5 } },
+    // A model whose provider declares it caches nothing: its price says what a write would cost, and nothing is held for one.
+    new LlmModel { Name = "Plain", Client = new ScriptedModel { Name = "Plain", Caching = new LlmCaching { Kind = LlmCacheKind.Never } },
+                   Model = "scripted-plain", Price = new LlmPrice { Input = 10, Output = 50, CacheWrite = 12.5m, CacheWriteHour = 20 },
+                   MaxOutputTokens = 1000 },
   ],
   Default = "Small",
   Router = new SeedBankRouter(),
   // Two keys of the bank's own, each answered by a script of its own name so a test sees which key served: the seed
-  // fund's, which serves every model; and the members' — the small model alone, one call at a time.
+  // fund's, which serves every model, and whose client sends an effort and thinks where the models' own do not; and the
+  // members' — the small model alone, one call at a time.
   Keys = [
-    new LlmKey { Id = "fund", Client = new ScriptedModel { Name = "key:fund" } },
+    new LlmKey { Id = "fund", Client = new ScriptedModel { Name = "key:fund", Efforts = [LlmEffort.Low, LlmEffort.High], Thinking = true } },
     new LlmKey { Id = "members", Client = new ScriptedModel { Name = "key:members" }, Models = ["Small"], MaxConcurrent = 1 },
   ],
 };

@@ -1,0 +1,25 @@
+// The meter served to other programs — over REST, and as an MCP tool — with the caller's own token, so a designer's
+// narrowed column (tests/model/designers.osy) is asked on those paths too. In a file of its own with no `namespace`,
+// because an `app.X = …` statement's value is resolved outside the file's namespace.
+using Osysharp.Llm;
+using SeedBank;
+
+app.Apis = [
+  new RestApi("Meter") {
+    Route = "meter",
+    Auth = new ApiAuth { Bearer = true },
+    Expose = [
+      new Crud<ModelCall>() { Operations = [CrudOp.Read] },
+      new Crud<LotCall>() { Operations = [CrudOp.Read] },
+    ],
+  },
+];
+
+app.McpServer = new McpServer {
+  Catalogs = [
+    new ToolCatalog("meter") {
+      Description = "The seed bank's model meter",
+      Tools = [ new CrudTool<ModelCall>() { Operations = [CrudOp.Read] } ],
+    },
+  ],
+};

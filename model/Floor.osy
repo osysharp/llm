@@ -300,13 +300,126 @@ internal void RequireProviderBlocksInTheModelsTurn(LlmRequest request) {
   }
 }
 
-/// Whether the request goes on with a provider tool call the model has begun: its last message is the model's, ending
-/// with one of the provider's own tool calls — which the provider runs when the request reaches it.
-bool ResumesAProviderTool(LlmRequest request) {
-  if (request.Messages.Count == 0) { return false; }
-  var last = request.Messages[request.Messages.Count - 1];
-  if (last.Role != "assistant" || last.Content.Count == 0) { return false; }
-  return last.Content[last.Content.Count - 1].Kind == LlmBlockKind.ServerToolUse;
+/// ⭐ THE PROVIDER TOOL CALLS THE MODEL BEGAN AND THAT HAVE NOT RUN, in order: its `ServerToolUse` blocks with no
+/// `ServerToolResult` of the same `ToolUseId` AFTER them in `messages`. A provider leaves one waiting when it pauses a turn
+/// (`pause_turn`), or stops for the app's own tools in the same breath, and runs it when the next request reaches it — so
+/// a request that holds one goes on with the model's turn, and must still offer that tool. A call that ran (its result
+/// follows it in the conversation) is not waiting: it goes back unchanged, whatever the request offers.
+///
+/// ⛔ A result counts only AFTER its call, and only as ITS TOOL'S result (PLATFORM-967): a provider writes the call, runs
+/// it, then writes the result, typed for the tool (`web_fetch` → `web_fetch_tool_result`, `ResultOf`; the block's
+/// `ToolName`, which the provider kit sends it under). A result placed before the call it names, or a search's result
+/// under a fetch's id, answers nothing, so the call is still waiting — judged by the lock and the request's tools like
+/// any other — and never passes as ran on the strength of another block.
+///
+/// Read-only. What every call is judged by (`RequireProviderWebToolsAllowed`), and what work that leaves the provider's
+/// tools off a later call (the agents kit's last call) asks first.
+///
+/// ⛔ A call is told from another by its id alone, so two `ServerToolUse` blocks with one id are refused
+/// (`ArgumentException`): one's result would pass for the other's, and a call that never ran — a web fetch beside a
+/// search that did — would go out unjudged. A provider gives every call an id of its own. (A provider kit sends each
+/// block under the id read here, or not at all: the Anthropic client's `ProvidersOwn`.)
+public List<LlmContentBlock> ProviderCallsWaiting(List<LlmMessage> messages) {
+  List<string> began = [];
+  foreach (var m in messages) {
+    foreach (var b in m.Content) {
+      if (b.Kind != LlmBlockKind.ServerToolUse || (b.ToolUseId ?? "") == "") { continue; }
+      if (began.Contains(b.ToolUseId ?? "")) {
+        throw new ArgumentException($"Two provider tool calls have the id `{b.ToolUseId}`: a provider gives every call an id of its "
+          + "own, so send back the blocks of the answer itself (`response.Content`). Nothing was sent.");
+      }
+      began.Add(b.ToolUseId ?? "");
+    }
+  }
+  // In the conversation's order: a result counts for a call only once that call has been met, and only as that call's
+  // own tool's result (`ResultOf`).
+  var met = new Dictionary<string, string>();
+  List<string> ran = [];
+  foreach (var m in messages) {
+    foreach (var b in m.Content) {
+      var id = b.ToolUseId ?? "";
+      if (id == "") { continue; }
+      if (b.Kind == LlmBlockKind.ServerToolUse) { met[id] = b.ToolName ?? ""; }
+      if (b.Kind == LlmBlockKind.ServerToolResult && met.ContainsKey(id) && (b.ToolName ?? "") == ResultOf(met[id])) { ran.Add(id); }
+    }
+  }
+  List<LlmContentBlock> waiting = [];
+  foreach (var m in messages) {
+    foreach (var b in m.Content) {
+      if (b.Kind == LlmBlockKind.ServerToolUse && ((b.ToolUseId ?? "") == "" || !ran.Contains(b.ToolUseId ?? ""))) {
+        waiting.Add(b);
+      }
+    }
+  }
+  return waiting;
+}
+
+/// The type of the result a provider writes for a call to its tool `tool` (`web_search` → `web_search_tool_result`); ""
+/// for a call that names no tool, which no result answers.
+string ResultOf(string tool) { return tool == "" ? "" : tool + "_tool_result"; }
+
+/// The index of the model's last message in `messages`; -1 when there is none.
+int LastModelMessage(List<LlmMessage> messages) {
+  var at = messages.Count - 1;
+  while (at >= 0) {
+    if (messages[at].Role == "assistant") { return at; }
+    at = at - 1;
+  }
+  return -1;
+}
+
+/// ⛔ A WAITING PROVIDER CALL IS ANSWERED ONLY BY GOING ON WITH THE MODEL'S TURN. Every one must be in the model's last
+/// message, and after that message the request may hold nothing, or one `user` message of tool results alone
+/// (`ToolResult`) — the app's answers to the tools the model asked for beside it. Anything else (a text after the results,
+/// a new question) would end the turn with the call never run, which a provider refuses. Refused before anything is
+/// routed, reserved or sent.
+void RequireWaitingCallsGoOn(LlmRequest request, int waiting) {
+  var last = LastModelMessage(request.Messages);
+  // A call in the model's last message has its result there or nowhere: nothing after it is the model's.
+  var holds = last >= 0 && ProviderCallsWaiting([request.Messages[last]]).Count == waiting;
+  var after = request.Messages.Count - 1 - last;
+  var goesOn = after == 0;
+  if (after == 1) {
+    var answers = request.Messages[last + 1];
+    goesOn = answers.Role == "user" && answers.Content.Count > 0;
+    foreach (var b in answers.Content) { if (b.Kind != LlmBlockKind.ToolResult) { goesOn = false; } }
+  }
+  if (!holds || !goesOn) {
+    throw new ArgumentException("The conversation holds a call to the provider's own tool that has not run (a `ServerToolUse` "
+      + "with no result), and the request does not go on with the model's turn: send the model's last answer as it came, "
+      + "followed by nothing, or by one user message of the results of the app's own tools alone. Ask anything more once "
+      + "the model has answered. Nothing was sent.");
+  }
+}
+
+/// The provider tool a waiting call (`ToolName`, the provider's own name for it) is a use of: `web_search` and `web_fetch`.
+/// Null for the code a web tool filters its results with (`code_execution` and its `bash_`/`text_editor_` forms), which
+/// the provider runs under whichever web tool is offered. "?" for any other name: a tool the floor cannot judge.
+string ToolOfAWaitingCall(string name) {
+  if (name == "web_search") { return LlmServerToolKind.WebSearch.ToString(); }
+  if (name == "web_fetch") { return LlmServerToolKind.WebFetch.ToString(); }
+  if (name == "code_execution" || name == "bash_code_execution" || name == "text_editor_code_execution") { return ""; }
+  return "?";
+}
+
+/// ⛔ A WAITING CALL GOES ON ONLY WITH ITS OWN TOOL OFFERED. The provider runs it when the request reaches it, under the
+/// tool the request declares for it — so a web fetch waiting on a request that offers web search alone would be a fetch
+/// the request never offered, outside every domain the floor wrote. Each waiting call's tool (`ToolOfAWaitingCall`) must
+/// be one the request offers; a call the floor cannot name is refused. Before anything is routed, reserved or sent. The
+/// provider's kit sends the call by the name read here (Anthropic refuses one whose block says another).
+void RequireWaitingCallsOffered(LlmRequest request) {
+  foreach (var call in ProviderCallsWaiting(request.Messages)) {
+    var name = call.ToolName ?? "";
+    var tool = ToolOfAWaitingCall(name);
+    if (tool == "?") {
+      throw new ArgumentException($"The conversation holds a call to the provider's tool `{name}` that has not run, and that is "
+        + "not a tool a request can offer (`LlmServerToolKind`: WebSearch, WebFetch). Nothing was sent.");
+    }
+    if (tool != "" && !request.ServerTools.Any(t => t.Kind.ToString() == tool)) {
+      throw new ArgumentException($"The conversation holds a {tool} call the model began that has not run, and the request "
+        + $"does not offer {tool}: offer it again (`ServerTools`), as the request the answer came from did. Nothing was sent.");
+    }
+  }
 }
 
 /// ⭐ THE ORGANISATION'S FLOOR UNDER THE PROVIDER'S OWN WEB TOOLS, before anything is routed, reserved or sent. A web
@@ -328,19 +441,26 @@ bool ResumesAProviderTool(LlmRequest request) {
 /// not a domain, handing back a provider block of its own making, or changing its request between the rounds of a
 /// paused turn. Guarded by tests/policy.test.osy `an_org_that_forbids_provider_web_tools_refuses_the_request`,
 /// `the_orgs_domain_list_narrows_what_a_web_tool_may_reach_and_never_widens`,
-/// `a_provider_block_outside_the_models_turn_is_refused_even_with_web_tools_off` and
-/// `kits/anthropic/tests/anthropic.test.osy` `a_provider_block_the_app_made_is_refused_before_anything_is_sent`,
+/// `a_provider_block_outside_the_models_turn_is_refused_even_with_web_tools_off`,
+/// `a_provider_call_has_run_only_when_its_result_comes_after_it` (a call has run only when its result FOLLOWS it,
+/// `ProviderCallsWaiting`) and `kits/anthropic/tests/anthropic.test.osy` `earlier_searches_go_back_unchanged_without_their_tool_and_a_waiting_one_keeps_it`,
+/// `a_provider_block_the_app_made_is_refused_before_anything_is_sent`,
 /// `changes_to_the_apps_request_between_rounds_never_reach_the_provider`.
 internal void RequireProviderWebToolsAllowed(LlmRequest request) {
-  var resumes = ResumesAProviderTool(request);
-  if (request.ServerTools.Count == 0 && !resumes) { return; }
+  // A call the model began and that has not run is run by the provider when this request reaches it: offering it.
+  var waiting = ProviderCallsWaiting(request.Messages).Count;
+  if (request.ServerTools.Count == 0 && waiting == 0) { return; }
   if (!ProviderWebToolsInForce()) {
     OrgPolicy.Refuse("Osysharp.Llm.LlmSetup.ProviderWebTools",
       "the provider's own web search or web fetch; answer from what the app already holds");
   }
-  if (request.ServerTools.Count == 0) {
-    throw new ArgumentException("The request goes on with a provider tool call the model began, and offers no provider "
-      + "tool: offer it again (`ServerTools`), as the request the answer came from did. Nothing was sent.");
+  if (waiting > 0) {
+    RequireWaitingCallsGoOn(request, waiting);
+    if (request.ServerTools.Count == 0) {
+      throw new ArgumentException("The request goes on with a provider tool call the model began, and offers no provider "
+        + "tool: offer it again (`ServerTools`), as the request the answer came from did. Nothing was sent.");
+    }
+    RequireWaitingCallsOffered(request);
   }
   var listed = ProviderWebDomainsInForce();
   var allowed = DomainEntries(listed);
@@ -359,8 +479,14 @@ internal void RequireProviderWebToolsAllowed(LlmRequest request) {
     if (tool.AllowedDomains.Count > 0 && tool.BlockedDomains.Count > 0) {
       throw new ArgumentException("A provider's web tool takes `AllowedDomains` or `BlockedDomains`, not both. Nothing was sent.");
     }
+    if (tool.MaxContentTokens < 0 || (tool.MaxContentTokens > 0 && tool.Kind != LlmServerToolKind.WebFetch)) {
+      throw new ArgumentException("`MaxContentTokens` bounds a web fetch's page: 0 (5000) or more, and on `WebFetch` alone. "
+        + "Nothing was sent.");
+    }
+    // A fetch always goes out with the bound it is reserved at (`UseTokensOf`), so a page never costs more than was held.
+    var bound = tool.Kind == LlmServerToolKind.WebFetch ? UseTokensOf(tool) : 0;
     if (allowed.Count == 0) {
-      sent.Add(new LlmServerTool { Kind = tool.Kind, MaxUses = tool.MaxUses,
+      sent.Add(new LlmServerTool { Kind = tool.Kind, MaxUses = tool.MaxUses, MaxContentTokens = bound,
         AllowedDomains = AppDomains(tool.AllowedDomains), BlockedDomains = AppDomains(tool.BlockedDomains) });
       continue;
     }
@@ -369,7 +495,7 @@ internal void RequireProviderWebToolsAllowed(LlmRequest request) {
       OrgPolicy.Refuse("Osysharp.Llm.LlmSetup.ProviderWebDomains",
         string.Join(", ", tool.AllowedDomains.Count > 0 ? tool.AllowedDomains : tool.BlockedDomains));
     }
-    sent.Add(new LlmServerTool { Kind = tool.Kind, MaxUses = tool.MaxUses, AllowedDomains = both });
+    sent.Add(new LlmServerTool { Kind = tool.Kind, MaxUses = tool.MaxUses, MaxContentTokens = bound, AllowedDomains = both });
   }
   request.ServerTools = sent;
 }
@@ -385,89 +511,99 @@ public void RequireServerToolsAllowed(List<LlmServerTool> tools) {
   if (tools.Count == 0) { return; }
   var probe = new LlmRequest();
   foreach (var tool in tools) {
-    probe.ServerTools.Add(new LlmServerTool { Kind = tool.Kind, MaxUses = tool.MaxUses,
+    probe.ServerTools.Add(new LlmServerTool { Kind = tool.Kind, MaxUses = tool.MaxUses, MaxContentTokens = tool.MaxContentTokens,
       AllowedDomains = tool.AllowedDomains.ToList(), BlockedDomains = tool.BlockedDomains.ToList() });
   }
   RequireProviderWebToolsAllowed(probe);
 }
 
-// ── cache breakpoints: how many a request asks for, and in what order their lifetimes come ─────────────────────────────
+// ── how long each piece is reused: most stable first (`LlmCacheStability`) ────────────────────────────────────────────
 
-/// One cache breakpoint a request may carry: where it is, in words; whether the app asked for it there (a segment's or a
-/// message's `CacheBreakpoint`, `CacheTools`) or it is the end of a cacheable system tier, which a provider places only
-/// when what it covers is long enough to cache; and how long it lasts.
-class LlmBreakpointAsked {
+/// A level as a rank — the order the pieces of a request come in: `Shared` 0, `Session` 1, `Turn` 2.
+int StabilityRank(LlmCacheStability stability) {
+  return stability == LlmCacheStability.Shared ? 0 : stability == LlmCacheStability.Session ? 1 : 2;
+}
+
+/// Whether a level is cached: `Shared` and `Session` are; `Turn` is read only within its turn.
+internal bool Cacheable(LlmCacheStability stability) { return stability != LlmCacheStability.Turn; }
+
+/// One piece of a request in the order a provider reads it, named in words, with its level.
+class LlmCachePiece {
   public string Where = "";
-  public bool Asked = false;
-  public LlmCacheLifetime Lifetime = LlmCacheLifetime.FiveMinutes;
+  public LlmCacheStability Stability = LlmCacheStability.Shared;
 }
 
-/// The breakpoints a request may carry, in the order a provider reads it: after the tools, at the end of system segments,
-/// on messages.
-List<LlmBreakpointAsked> BreakpointsAsked(LlmRequest request) {
-  List<LlmBreakpointAsked> found = [];
-  if (request.CacheTools && request.Tools.Count > 0) {
-    found.Add(new LlmBreakpointAsked { Where = "the breakpoint after the tools", Asked = true, Lifetime = request.CacheToolsLifetime });
+/// The pieces of a request in the order a provider reads it: the tools (the app's and the provider's own, one piece),
+/// then the system prompt (each segment, or the plain prompt as one `Shared` piece), then each message.
+List<LlmCachePiece> CachePieces(LlmRequest request) {
+  List<LlmCachePiece> pieces = [];
+  if (request.Tools.Count > 0 || request.ServerTools.Count > 0) {
+    pieces.Add(new LlmCachePiece { Where = "the tools", Stability = request.ToolsStability });
   }
-  var index = 0;
-  foreach (var segment in request.SystemSegments) {
-    var lastInTier = index == request.SystemSegments.Count - 1 || request.SystemSegments[index + 1].Stability != segment.Stability;
-    var tierEnd = lastInTier && segment.Stability != LlmCacheStability.TurnLevel;
-    if (segment.CacheBreakpoint || tierEnd) {
-      found.Add(new LlmBreakpointAsked { Where = $"the breakpoint ending system segment {index + 1}", Asked = segment.CacheBreakpoint,
-                                         Lifetime = segment.CacheLifetime });
+  if (request.SystemSegments.Count > 0) {
+    var index = 0;
+    foreach (var segment in request.SystemSegments) {
+      index = index + 1;
+      pieces.Add(new LlmCachePiece { Where = $"system segment {index}", Stability = segment.Stability });
     }
-    index = index + 1;
+  } else if ((request.SystemPrompt ?? "") != "") {
+    pieces.Add(new LlmCachePiece { Where = "the system prompt", Stability = LlmCacheStability.Shared });
   }
-  index = 0;
+  var at = 0;
   foreach (var message in request.Messages) {
-    if (message.CacheBreakpoint) {
-      found.Add(new LlmBreakpointAsked { Where = $"the breakpoint on message {index + 1}", Asked = true, Lifetime = message.CacheLifetime });
-    }
-    index = index + 1;
+    at = at + 1;
+    pieces.Add(new LlmCachePiece { Where = $"message {at}", Stability = message.Stability });
   }
-  return found;
+  return pieces;
 }
 
-/// ⭐ WHAT IS WRONG WITH A REQUEST'S CACHE BREAKPOINTS, in words — "" when nothing is. It judges the breakpoints the
-/// request ASKS FOR (`CacheTools`, a segment's and a message's `CacheBreakpoint`), which every provider that caches sends
-/// as asked: at most four of them, and in the order a provider reads them — tools, system, messages — every one that
-/// lasts an hour before every one that lasts five minutes (`LlmCacheLifetime`). A provider answers a request that breaks
-/// either with an error; this says so before anything is sent.
+/// ⭐ WHAT IS OUT OF ORDER IN A REQUEST, in words — "" when nothing is. Every piece says how long it is reused
+/// (`LlmCacheStability`), and they come most stable first in the order a request is read: the tools, then the system
+/// segments, then the messages. A cache holds a prefix, so whatever follows a piece that changes is never read from it:
+/// a less stable piece before a more stable one makes the more stable one uncacheable.
 ///
-/// ⚑ THE END OF A CACHEABLE TIER IS NOT JUDGED HERE: the provider places it only where it fits — what it covers is long
-/// enough for its model, a slot of the four is left, and its lifetime keeps this order (Anthropic's `SegmentBreakpoints`)
-/// — so the breakpoints judged are the ones that go out, whatever the model.
-///
-/// What every call is held to as it leaves (`Llm.Complete`, `Llm.Stream`), and what work that builds its requests from
-/// an app's tiers and messages asks before it starts.
+/// Read-only. What every call is held to as it leaves (`Llm.Complete`, `Llm.Stream`, `Llm.ReserveFor`), and what work
+/// that builds its requests from an app's segments and messages asks before it starts.
 public string CacheOrderProblem(LlmRequest request) {
-  var asked = BreakpointsAsked(request).Where(b => b.Asked).ToList();
-  var explicitly = asked.Count;
-  if (explicitly > 4) {
-    return $"The request asks for {explicitly} cache breakpoints, and a request carries at most 4 (after the tools, on system "
-      + "segments and on messages, together).";
-  }
-  var shorter = "";
-  foreach (var b in asked) {
-    if (b.Lifetime == LlmCacheLifetime.FiveMinutes) {
-      if (shorter == "") { shorter = b.Where; }
-    } else if (shorter != "") {
-      return $"{Capitalised(b.Where)} lasts an hour and comes after {shorter}, which lasts five minutes. In the order a request "
-        + "is read (tools, then system, then messages) every cache breakpoint that lasts an hour comes before every one that "
-        + $"lasts five minutes: make {shorter} last an hour too (`LlmCacheLifetime.OneHour`), or this one five minutes.";
+  LlmCachePiece? before = null;
+  foreach (var piece in CachePieces(request)) {
+    if (before != null && StabilityRank(piece.Stability) < StabilityRank(before!.Stability)) {
+      return $"{Capitalised(piece.Where)} is {piece.Stability} and comes after {before!.Where}, which is {before!.Stability}. A request "
+        + "goes from the most stable to the least — Shared, then Session, then Turn — in the order it is read (the tools, then "
+        + "the system segments, then the messages), because nothing after a piece that changes can be read from a cache: make "
+        + $"{piece.Where} {before!.Stability} or less stable, or {before!.Where} {piece.Stability} or more stable "
+        + "(`LlmCacheStability`).";
     }
+    if (before == null || StabilityRank(piece.Stability) > StabilityRank(before!.Stability)) { before = piece; }
   }
   return "";
 }
 
 string Capitalised(string text) { return text == "" ? text : text.Substring(0, 1).ToUpper() + text.Substring(1); }
 
-/// The request's cache breakpoints, as `CacheOrderProblem` judges them: refused, before anything is routed, reserved or
-/// sent, when there are more than four or their lifetimes come in the wrong order.
-internal void RequireCacheBreakpointsInOrder(LlmRequest request) {
+/// The request's order, as `CacheOrderProblem` judges it: refused, before anything is routed, reserved or sent, when a
+/// less stable piece comes before a more stable one.
+internal void RequireCacheOrder(LlmRequest request) {
   var problem = CacheOrderProblem(request);
   if (problem != "") { throw new ArgumentException(problem + " Nothing was sent."); }
+}
+
+/// Whether the request holds content that is cached — a `Shared` or `Session` piece with something in it: what an
+/// `Explicit` provider writes at its long lifetime.
+internal bool HoldsCacheableContent(LlmRequest request) {
+  if ((request.Tools.Count > 0 || request.ServerTools.Count > 0) && Cacheable(request.ToolsStability)) { return true; }
+  if (request.SystemSegments.Count > 0) {
+    if (request.SystemSegments.Any(s => s.Content != "" && Cacheable(s.Stability))) { return true; }
+  } else if ((request.SystemPrompt ?? "") != "") {
+    return true;
+  }
+  return request.Messages.Any(m => m.Content.Count > 0 && Cacheable(m.Stability));
+}
+
+/// Whether another round of tools follows this request: it offers tools (the app's or the provider's own) and lets the
+/// model call one (`ToolChoice` is not `None`) — where an `Explicit` provider caches the round, at its short lifetime.
+internal bool OffersARound(LlmRequest request) {
+  return (request.Tools.Count > 0 || request.ServerTools.Count > 0) && request.ToolChoice != LlmToolChoice.None;
 }
 
 /// The call is refused: no candidate inside the organisation's model list served it.

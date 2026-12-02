@@ -61,6 +61,113 @@ void a_call_whose_provider_failed_gives_its_room_back() {
   }
 }
 
+/// ⭐ PLATFORM-915. A stream that breaks — failing part-way, or ending without its closing event — reported no usage, yet
+/// the provider was asked and counted what it sent: it is settled at the kit's estimate, never at 0. The prompt as the kit
+/// counted it for the reservation, at the rate it was reserved at ($2 a million: the dearest write a provider that
+/// declares no cache may make), and the answer streamed so far, four characters to a token ($5 a million). The meter row
+/// says it is an estimate, and the budget and `SpentOn` count it.
+[Test(Bank)]
+void a_stream_that_breaks_is_settled_at_an_estimate_never_at_nothing() {
+  var text = "";
+  while (text.Length < 400) { text = text + "Dry beans keep for years. "; }
+  text = text.Substring(0, 400);
+  ScriptedAnswer.Stub((model, request) => Scripted.Text(text, 1000, 200));
+  ScriptedStreamEnding.Stub(model => ScriptedEnding.Broken);
+  runas (Tove) { SetBudget("app", "", LlmBudgetWindow.Day, 1m); UnitOfWork.Commit(); }
+  runas (Ines) {
+    var prompt = EstimateTokens(RequestOf("beans"));
+    long expected = prompt * 2 + 100 * 5;
+    Assert.StartsWith("ExternalServiceException|", RecitalOrRefusal("beans"));
+    var broken = ModelCall.Single();
+    Assert.Equal(ModelCallOutcome.Failed, broken.Outcome);
+    Assert.True(broken.Estimated);
+    Assert.Equal(prompt, broken.InputTokens);
+    Assert.Equal(100, broken.OutputTokens);
+    Assert.Equal(expected, broken.CostMicros);
+    Assert.Equal(expected, LlmSpend.Single().SpentMicros);
+    Assert.Equal(expected / 1000000m, SpentOn("app:"));
+    Assert.Equal(0, LlmHold.Count());
+
+    // The same answer, and the connection drops before the closing event: served, at the same estimate.
+    ScriptedStreamEnding.Stub(model => ScriptedEnding.Unclosed);
+    Assert.Equal(text, RecitalOrRefusal("beans"));
+    var unclosed = ModelCall.Single(c => c.Outcome == ModelCallOutcome.Served);
+    Assert.True(unclosed.Estimated);
+    Assert.Equal(expected, unclosed.CostMicros);
+    Assert.Equal(2 * expected, LlmSpend.Single().SpentMicros);
+  }
+  // Never more than was held for it (what was reserved is the treasurer's to read): an answer streamed past what its
+  // reservation allows for — 2000 tokens against the model's 1000 — is settled at the reservation.
+  runas (Tove) {
+    Assert.True(ModelCall.All(c => c.CostMicros > 0 && c.CostMicros < c.ReservedMicros));
+    var longer = "";
+    while (longer.Length < 8000) { longer = longer + text; }
+    ScriptedAnswer.Stub((model, request) => Scripted.Text(longer, 1000, 200));
+    ScriptedStreamEnding.Stub(model => ScriptedEnding.Broken);
+    RecitalOrRefusal("beans");
+    var capped = ModelCall.Single(c => c.OutputTokens == 2000);
+    Assert.True(capped.Estimated);
+    Assert.Equal(capped.ReservedMicros, capped.CostMicros);
+  }
+}
+
+/// ⭐ PLATFORM-916. Every change to a budget is kept with who made it and why: set, set again, removed — each a row, in
+/// order, with the limit it became and the one it had. Whoever reads the spend reads them; nobody writes, deletes or
+/// rewrites one by hand, nor blanks who made it; and a person taken off the meter is taken off the changes they made,
+/// the changes staying and saying a person was erased.
+[Test(Bank)]
+void every_budget_change_says_who_made_it_and_why() {
+  runas (Tove) {
+    SetBudget("lot", "A1", LlmBudgetWindow.Month, 2m, why: "The spring sowing");
+    SetBudget("lot", "A1", LlmBudgetWindow.Month, 5m, LlmOnLimit.StepDown, 0.5m, "  More germination tests  ");
+    Assert.True(RemoveBudget("lot", "A1", LlmBudgetWindow.Month, "The lot was sown"));
+    SetBudget("app", "", LlmBudgetWindow.Day, 1m);
+    UnitOfWork.Commit();
+  }
+  var tove = Keeper.Single(k => k.Name == "Tove");
+  runas (Ines) {
+    var history = LlmBudgetChange.Where(c => c.Scope == "lot").OrderBy(c => c.At).ToList();
+    Assert.Equal(3, history.Count);
+    Assert.Equal("The spring sowing", history[0].Why);
+    Assert.Equal("More germination tests", history[1].Why);
+    Assert.Equal("The lot was sown", history[2].Why);
+    Assert.True(history.All(c => c.By == tove.Id && c.Subject == "A1" && c.Window == LlmBudgetWindow.Month));
+    Assert.Equal(LlmBudgetChangeKind.Set, history[0].Kind);
+    Assert.Null(history[0].WasMicros);
+    Assert.Equal(2000000, history[0].LimitMicros);
+    Assert.Equal(2000000, history[1].WasMicros ?? 0);
+    Assert.Equal(5000000, history[1].LimitMicros);
+    Assert.Equal(LlmOnLimit.StepDown, history[1].OnLimit);
+    Assert.Equal(0.5m, history[1].WarnAt);
+    Assert.Equal(LlmBudgetChangeKind.Removed, history[2].Kind);
+    Assert.Equal(5000000, history[2].WasMicros ?? 0);
+    // A change made without a reason is kept all the same, with who made it.
+    Assert.Equal("", LlmBudgetChange.Single(c => c.Scope == "app").Why);
+  }
+  runas (Tove) {
+    Assert.Denied(() => ForgeBudgetChange(Keeper.Single(k => k.Name == "Ines")));
+    UnitOfWork.Discard();
+    Assert.Throws<Exception>(() => RewriteWhy(LlmBudgetChange.First()));
+    UnitOfWork.Discard();
+    Assert.Denied(() => { BlankWhoMade(LlmBudgetChange.First()); UnitOfWork.Commit(); });
+    UnitOfWork.Discard();
+    Assert.Denied(() => { MarkErased(LlmBudgetChange.First()); UnitOfWork.Commit(); });
+    UnitOfWork.Discard();
+    Assert.Denied(() => { DeleteBudgetChange(LlmBudgetChange.First()); UnitOfWork.Commit(); });
+    UnitOfWork.Discard();
+    Assert.Equal(4, LlmBudgetChange.Count());
+    Assert.True(LlmBudgetChange.All(c => c.By == tove.Id && !c.ByErased && c.ByErasedAt == null));
+
+    ForgetModelCallRequester(tove.Id);
+    UnitOfWork.Commit();
+    Assert.Equal(4, LlmBudgetChange.Count());
+    Assert.True(LlmBudgetChange.All(c => c.By == null));
+    // Erased, not blanked: each says a person made it and was taken off the meter, and when — never who.
+    Assert.True(LlmBudgetChange.All(c => c.ByErased && c.ByErasedAt != null));
+    Assert.Equal("The spring sowing", LlmBudgetChange.Where(c => c.Scope == "lot").OrderBy(c => c.At).First().Why);
+  }
+}
+
 [Test(Bank)]
 void a_new_day_is_a_new_allowance_and_a_total_never_starts_over() {
   ScriptedAnswer.Stub((model, request) => Scripted.Text("A line.", 0, 1000));      // 5000 each

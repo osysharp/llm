@@ -70,51 +70,102 @@ public class LlmMessage {
   public string Role = "user";
   public List<LlmContentBlock> Content = [];
 
-  /// ⚑ A HINT, and a provider that ignores it is CORRECT. Anthropic's prompt caching places a breakpoint after this
-  /// message; other providers cache automatically or not at all.
-  public bool CacheBreakpoint = false;
-  /// How long what the breakpoint caches stays cached (`LlmCacheLifetime`). Five minutes unless it says an hour.
-  public LlmCacheLifetime CacheLifetime = LlmCacheLifetime.FiveMinutes;
+  /// What the message is called where a record names what a model was given — "Earlier turn", "The design's outline".
+  /// Never sent: a provider reads the content alone. "": it has no name of its own, and a record names it by its place.
+  public string Name = "";
+
+  /// How long what this message says is reused (`LlmCacheStability`). `Turn` unless said: a plain question is read only by
+  /// the turn that asks it. The earlier turns of a conversation are `Session`.
+  public LlmCacheStability Stability = LlmCacheStability.Turn;
 }
 
-/// ⭐ HOW LONG A CACHE BREAKPOINT KEEPS WHAT IT CACHES, from the last request that read or wrote it. Each read starts the
-/// time again, so requests less than five minutes apart keep a five-minute entry for as long as they come.
+/// ⭐ HOW LONG WHAT YOU WRITE IS REUSED — said on every piece of a request: the tools (`LlmRequest.ToolsStability`), each
+/// system segment and each message. The provider kit places its cache from it; the app places nothing.
 ///
-/// ⛔ LONGER FIRST. In the order a request is read — tools, then system, then messages — every breakpoint that lasts an
-/// hour comes before every one that lasts five minutes; a request that mixes them otherwise is refused before anything is
-/// sent (`CacheOrderProblem`). An hour costs more to write (twice the prompt price on Anthropic, against 1.25 times for
-/// five minutes: `LlmPrice.CacheWriteHour`), so it pays when requests sharing the prefix come between five minutes and an
-/// hour apart.
-public enum LlmCacheLifetime {
-  /// Five minutes — the provider's default.
-  FiveMinutes,
-  /// An hour.
-  OneHour,
-}
-
-/// How stable a piece of the system prompt is, so a provider that places cache breakpoints knows where to put them.
+///     new LlmSystemSegment { Content = instructions },                                       // Shared, the default
+///     new LlmSystemSegment { Content = snapshot, Stability = LlmCacheStability.Session },
+///     new LlmMessage { Role = "user", Content = …, Stability = LlmCacheStability.Session },  // an earlier turn
+///
+/// ⛔ MOST STABLE FIRST, everywhere: tools, then system segments, then messages, in the order a request is read. A request
+/// that puts a less stable piece before a more stable one is refused before anything is routed, reserved or sent
+/// (`CacheOrderProblem`): whatever follows a piece that changes can never be read from a cache.
+///
+/// Each level names how long its content is reused, and each provider maps that to its own lifetimes (`LlmModel.Caching()`):
+/// on Anthropic `Shared` and `Session` are cached for an hour and a round of tools for five minutes; OpenAI and Gemini
+/// cache the stable-first prefix themselves.
 public enum LlmCacheStability {
-  /// The same for every call this agent makes — its instructions and purpose.
-  AgentLevel,
-  /// The same within a session on one entity — retrieved context, entity state.
-  EntityLevel,
-  /// Different every turn. Never worth caching.
-  TurnLevel,
+  /// The same for every call of this kind, across sessions and entities: instructions, the tool list, reference text.
+  Shared,
+  /// The same across the turns of one session or entity, which come minutes to an hour apart: an entity's snapshot, the
+  /// conversation so far.
+  Session,
+  /// Read only within this turn, by its later rounds of tools: the question, today's date, what changed since last turn.
+  Turn,
 }
 
-/// A piece of the system prompt, with how stable it is.
-///
-/// A provider that places cache breakpoints puts one at the end of each cacheable tier (`AgentLevel`, `EntityLevel`) when
-/// what comes before it — the tools and the system prompt so far — is long enough for it to cache. `CacheBreakpoint`
-/// asks for one at the end of THIS segment whatever its length, and `CacheLifetime` says how long either lasts.
+/// A piece of the system prompt, with how long it is reused (`LlmCacheStability`) — `Shared` unless said, as instructions
+/// are. A plain `LlmRequest.SystemPrompt` is one `Shared` piece.
 public class LlmSystemSegment {
   public string Content = "";
-  public LlmCacheStability Stability = LlmCacheStability.TurnLevel;
-  /// ⚑ A HINT, as `LlmMessage.CacheBreakpoint`: place a cache breakpoint at the end of this segment. One of the request's
-  /// four.
-  public bool CacheBreakpoint = false;
-  /// How long the breakpoint at the end of this segment lasts — the one asked for, or the one at its tier's end.
-  public LlmCacheLifetime CacheLifetime = LlmCacheLifetime.FiveMinutes;
+  public LlmCacheStability Stability = LlmCacheStability.Shared;
+  /// What the segment is called where a record names what a model was given — "Prompt in force", "Snapshot". Never sent:
+  /// a provider reads the content alone. "": it has no name of its own, and a record names it by its place.
+  public string Name = "";
+}
+
+/// How a provider caches a model's prompts (`LlmCaching.Kind`).
+public enum LlmCacheKind {
+  /// It says nothing of a cache — the default for a provider that declares nothing. Prices and reservations stay
+  /// conservative: a write may cost 1.25 or 2 times `Input`, and a read is priced as `Input` unless the price says less.
+  None,
+  /// The provider caches the prompt's stable-first prefix by itself (OpenAI, Gemini). Nothing is placed.
+  Automatic,
+  /// The provider caches where the request marks it (Anthropic): its kit places the marks from each piece's level.
+  Explicit,
+  /// The provider caches nothing: it never bills a write or a read. A prompt is priced and reserved at `Input`, whatever
+  /// a price says a write costs, and the cache rates a price leaves unsaid are `Input` — an endpoint with no cache, or a
+  /// test's scripted model (`ScriptedModel.Caching`).
+  Never,
+}
+
+/// One lifetime a provider writes its cache for, in minutes, and what a write for it costs: `WriteFactor` times `Input`.
+/// Minutes rather than a `TimeSpan`: a provider may run in another process, and what it declares crosses as numbers.
+public class LlmCacheTerm {
+  public int Minutes = 0;
+  public decimal WriteFactor = 1;
+}
+
+/// ⭐ HOW A MODEL'S PROMPTS ARE CACHED, as its provider declares it (`LlmModel.Caching()`): read-only facts an app or a
+/// designer reads, and what the kit's default prices and reservations are made from.
+///
+/// ⛔ THE PROVIDER'S CONTRACT: `Shared` and `Session` content is written at the LAST lifetime (`Lifetimes`, shortest
+/// first), and a round of tools at the FIRST. So the reservation holds the dearest rate a request may be written at.
+public class LlmCaching {
+  public LlmCacheKind Kind = LlmCacheKind.None;
+  /// The lifetimes the provider writes, shortest first, each with its write price as a factor of `Input`. Empty: none, or
+  /// none the provider states (a cache that charges nothing to write).
+  public List<LlmCacheTerm> Lifetimes = [];
+  /// The shortest prefix that caches, in tokens. A shorter one is sent as it is and simply not cached.
+  public int MinimumTokens = 0;
+  /// A cache read's price as a factor of `Input`.
+  public decimal ReadFactor = 1;
+  /// True: a written token may be settled at its write price ON TOP of the input price of the same token — the
+  /// provider's usage may report its writes beside the prompt's count rather than inside it, and its kit settles them so
+  /// (OpenAI's Chat Completions). So a prompt is reserved at `Input` plus the dearest write, never at the write alone.
+  public bool WritesBesidePrompt = false;
+
+  /// What a price leaves unsaid defaults to (`LlmPrice`, `SetModelPrice`), per million tokens at `input`: a read, a write
+  /// for the first lifetime, and one for the last. A provider that declares nothing (`None`) keeps the conservative rates:
+  /// a read at `Input`, writes at 1.25 and 2 times it, so nothing is priced below what a provider may bill.
+  internal decimal DefaultCacheRead(decimal input) { return Kind == LlmCacheKind.None ? input : input * ReadFactor; }
+  internal decimal DefaultCacheWrite(decimal input) {
+    if (Lifetimes.Count > 0) { return input * Lifetimes[0].WriteFactor; }
+    return Kind == LlmCacheKind.None ? input * 1.25m : input;
+  }
+  internal decimal DefaultCacheWriteLong(decimal input) {
+    if (Lifetimes.Count > 0) { return input * Lifetimes[Lifetimes.Count - 1].WriteFactor; }
+    return Kind == LlmCacheKind.None ? input * 2 : input;
+  }
 }
 
 /// A tool the model may call. `InputSchemaJson` is a JSON Schema object — `Json.SchemaOf<T>()` writes one.
@@ -156,10 +207,18 @@ public enum LlmServerToolKind {
 ///
 /// ⛔ EVERY USE IS PRICED AND HELD. `MaxUses` is always sent, and room for that many uses at the price book's price is
 /// reserved against the call's budgets before anything is sent; the meter records the uses the provider reports.
+///
+/// ⛔ A PAGE READ IS BOUNDED BY WHAT IS HELD FOR IT. A web fetch is always sent with `MaxContentTokens` (5000 unless
+/// said), and each use is reserved at exactly that many prompt tokens — the provider cuts a longer page there. A web
+/// search's results cannot be bounded (no provider takes a bound): each use is reserved at 2000 tokens, and the call is
+/// settled at the provider's own count.
 public class LlmServerTool {
   public LlmServerToolKind Kind = LlmServerToolKind.WebSearch;
   /// The most times the model may use it in this request. At least 1.
   public int MaxUses = 5;
+  /// `WebFetch`: the most tokens of one page the model reads — sent to the provider, and what each use is reserved at.
+  /// 0: 5000. Raise it for an app that wants long pages whole; it is held for every use. Not with `WebSearch`.
+  public int MaxContentTokens = 0;
   /// Only these domains (`example.com` covers its subdomains). Empty: any the organization allows. Not with
   /// `BlockedDomains`.
   public List<string> AllowedDomains = [];
@@ -197,10 +256,9 @@ public class LlmRequest {
   public int? MaxTokens;
   public decimal? TopP;
 
-  /// ⚑ A HINT, like `LlmMessage.CacheBreakpoint`: place a cache breakpoint after the last tool definition, lasting
-  /// `CacheToolsLifetime`.
-  public bool CacheTools = false;
-  public LlmCacheLifetime CacheToolsLifetime = LlmCacheLifetime.FiveMinutes;
+  /// How long the tools (`Tools` and `ServerTools`) are reused (`LlmCacheStability`): `Shared` unless said, as a call
+  /// site's tool list is. `Turn` for a list that changes from call to call.
+  public LlmCacheStability ToolsStability = LlmCacheStability.Shared;
 
   /// Whether the model may, must or may not call a tool this turn, and which one when it is `Named`.
   public LlmToolChoice ToolChoice = LlmToolChoice.Auto;
@@ -255,8 +313,9 @@ public class LlmResponse {
   /// Prompt-cache accounting, when the provider reports it. 0 when it does not.
   public int CacheCreationTokens = 0;
   public int CacheReadTokens = 0;
-  /// Of `CacheCreationTokens`, those written to last an hour (`LlmCacheLifetime.OneHour`); the rest were written for
-  /// five minutes. The meter prices each at its own rate.
+  /// Of `CacheCreationTokens`, those written for the provider's LONG lifetime (Anthropic's hour: `Shared` and `Session`
+  /// content); the rest for its short one (a round of tools). The meter prices each at its own rate
+  /// (`LlmPrice.CacheWriteHour`, `CacheWrite`).
   public int CacheCreationHourTokens = 0;
   /// How many times the provider's own tools ran (`LlmRequest.ServerTools`), as the provider reports them. The meter
   /// prices each from the price book.
@@ -303,7 +362,7 @@ public class LlmStreamEvent {
   public int OutputTokens = 0;
   public int CacheCreationTokens = 0;
   public int CacheReadTokens = 0;
-  /// `MessageComplete`: of `CacheCreationTokens`, those written to last an hour, as for `LlmResponse`.
+  /// `MessageComplete`: of `CacheCreationTokens`, those written for the long lifetime, as for `LlmResponse`.
   public int CacheCreationHourTokens = 0;
   /// `MessageComplete`: the provider's own tools' uses, as for `LlmResponse`.
   public int WebSearches = 0;
@@ -358,6 +417,29 @@ public interface ILlmClient {
   /// Whether `model` thinks on a call this provider sends: adaptive thinking, the model deciding how much, up to the
   /// effort — what `LlmModel.Thinks()` answers. False, the default: a provider that never turns thinking on.
   bool Thinks(string model) { return false; }
+
+  /// ⭐ HOW THIS PROVIDER CACHES `model`'s PROMPTS (`LlmCaching`) — what `LlmModel.Caching()` answers, and what the kit's
+  /// default prices and reservations are made from. ⛔ IT SAYS WHAT A CALL DOES: an `Explicit` provider writes `Shared` and
+  /// `Session` content at its last lifetime and a round of tools at its first; an `Automatic` one may write any request at
+  /// any of them. Kind `None`, the default: a provider that says nothing, priced and reserved conservatively.
+  LlmCaching CachingOf(string model) { return new LlmCaching(); }
+
+  /// ⭐ THE PROVIDER'S OWN TOOLS THIS PROVIDER RUNS FOR `model` (`LlmRequest.ServerTools`) — web search, web fetch: what
+  /// `LlmModel.ServerTools()` answers. ⛔ IT SAYS WHAT A CALL DOES: a request offering a kind this list leaves out is never
+  /// sent to `model` — the call goes on to the next candidate, and is refused when none runs it. Empty, the default: a
+  /// provider that runs none of them.
+  List<LlmServerToolKind> ServerToolsOf(string model) { return []; }
+
+  /// ⭐ `model`'s INPUT WINDOW as this provider knows it: the most tokens one request to it may hold. What
+  /// `InputWindowOf(model)` answers when neither the price book nor the app's declaration says one. 0, the default: a
+  /// provider that does not say.
+  int InputWindowOf(string model) { return 0; }
+
+  /// ⭐ THE FILES THIS PROVIDER HANDS `model` TO READ — `Image` (a picture) and `Document` (a PDF), the kinds of block a
+  /// request may carry them as: what `LlmModel.Files()` answers. ⛔ IT SAYS WHAT A CALL DOES: a request carrying a kind this
+  /// list leaves out is never sent to `model` — the call goes on to the next candidate, and is refused when none reads it
+  /// (`LlmRouteDenied`, naming what each lacked). Empty, the default: a provider that hands a model no file.
+  List<LlmBlockKind> FilesOf(string model) { return []; }
 }
 
 // ── typed decisions ─────────────────────────────────────────────────────────────────────────────────────────────────

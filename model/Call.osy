@@ -265,7 +265,22 @@ LlmTaskFacts FactsOf(LlmRequest request, LlmCall call, int maxOutputTokens) {
     NeedsTools = request.Tools.Count > 0, NeedsVision = needsVision, NeedsStructuredOutput = request.OutputSchemaJson != null,
     MinQuality = call.MinQuality, Attempt = call.Attempt, EscalatedFrom = call.EscalatedFrom,
     MaxCostMicros = call.MaxCostMicros, MaxOutputTokens = maxOutputTokens, RequestedModel = call.Model,
+    InputWindows = WindowsForTheRouter(),
   };
+}
+
+/// Every declared model's window, by `InputWindowOf` — the one answer — for an app that names a router: the router is
+/// pure and reads no data, so what it needs to know of a model's window is handed to it in the facts. An app without a
+/// router reads none (nothing would read them).
+List<LlmModelWindow> WindowsForTheRouter() {
+  var setup = App.Setting<LlmSetup>();
+  List<LlmModelWindow> windows = [];
+  if (setup.Router == null) { return windows; }
+  foreach (var m in setup.Models) {
+    var tokens = InputWindowOf(m.NameOf());
+    if (tokens > 0) { windows.Add(new LlmModelWindow { Model = m.NameOf(), Tokens = tokens }); }
+  }
+  return windows;
 }
 
 /// Roughly how many tokens a request's prompt is — four characters to a token, which is close enough to decide a
@@ -370,12 +385,15 @@ public class LlmPricePoint {
   public decimal Input = 0;
   public decimal Output = 0;
   public decimal CacheRead = 0;
-  /// A million tokens written to the cache for five minutes, and for an hour (`LlmCacheLifetime`).
+  /// A million tokens written to the cache for the provider's short lifetime, and for its long one (Anthropic's five
+  /// minutes and hour).
   public decimal CacheWrite = 0;
   public decimal CacheWriteHour = 0;
   /// What a thousand uses of the provider's web search, and of its web fetch, cost.
   public decimal WebSearch = 0;
   public decimal WebFetch = 0;
+  /// The model's input window in tokens (`InputWindowOf`). 0: nobody says.
+  public int InputWindow = 0;
   /// The `ModelPrice` row, or null when the price is the one on the model's own declaration.
   public Guid? Row;
 }
@@ -389,10 +407,12 @@ public LlmPricePoint PriceOf(string model) { return PriceAt(model, DateTime.UtcN
 public LlmPricePoint PriceAt(string model, DateTime at) {
   var row = ModelPrice.Where(p => p.Model == model && p.From <= at).OrderByDescending(p => p.From).FirstOrDefault();
   if (row != null) {
-    // A row set before the price book kept an hour's write has none: twice its input, as `SetModelPrice` sets it.
+    // A row set before the price book kept a long write has none: twice its input, as it was priced then. A row that
+    // says no window leaves it to the app's declaration and the provider.
     return new LlmPricePoint { Input = row.Input, Output = row.Output, CacheRead = row.CacheRead, CacheWrite = row.CacheWrite,
                                CacheWriteHour = row.CacheWriteHour ?? row.Input * 2,
-                               WebSearch = row.WebSearch, WebFetch = row.WebFetch, Row = row.Id };
+                               WebSearch = row.WebSearch, WebFetch = row.WebFetch,
+                               InputWindow = row.InputWindow ?? DeclaredInputWindowOf(model), Row = row.Id };
   }
   foreach (var m in App.Setting<LlmSetup>().Models) {
     if (m.NameOf() == model) { return m.DeclaredPrice(); }
@@ -400,12 +420,28 @@ public LlmPricePoint PriceAt(string model, DateTime at) {
   return new LlmPricePoint();
 }
 
+/// The input window the app's declaration of `model` (or its provider) says; 0 for a model the app does not declare.
+int DeclaredInputWindowOf(string model) {
+  foreach (var m in App.Setting<LlmSetup>().Models) {
+    if (m.NameOf() == model) { return m.DeclaredInputWindow(); }
+  }
+  return 0;
+}
+
+/// ⭐ A MODEL'S INPUT WINDOW, in tokens: the most one request to `model` may hold, prompt and cache together — by the
+/// app's name for it, or for a model only recorded here (`RecordOutsideModelCall`), the name it was recorded under. One
+/// answer, from the first that says one: the price book's row in force (`SetModelPrice(…, inputWindow:)`), the app's
+/// declaration (`LlmPrice.InputWindow`), the provider (`ILlmClient.InputWindowOf`). 0: none of them says.
+///
+///     if (EstimateTokens(request) > InputWindowOf("Designer") * 0.8m) { /* summarise the oldest turns first */ }
+public int InputWindowOf(string model) { return PriceOf(model).InputWindow; }
+
 /// What some tokens cost at a price, in millionths of a dollar, rounded UP — a price per million tokens in dollars is
 /// a price per token in millionths. With the uses of the provider's own web tools beside them: a price per thousand
 /// uses in dollars is a thousand millionths a use for each dollar.
 ///
-/// `cacheWriteHourTokens` is how many of `cacheWriteTokens` were written to last an hour, priced at `CacheWriteHour`; the
-/// rest were written for five minutes, at `CacheWrite`.
+/// `cacheWriteHourTokens` is how many of `cacheWriteTokens` were written for the provider's long lifetime (Anthropic's
+/// hour), priced at `CacheWriteHour`; the rest were written for its short one, at `CacheWrite`.
 public long CostMicros(LlmPricePoint price, int inputTokens, int outputTokens, int cacheReadTokens, int cacheWriteTokens,
                        int webSearches = 0, int webFetches = 0, int cacheWriteHourTokens = 0) {
   var hour = cacheWriteHourTokens > 0 ? cacheWriteHourTokens : 0;
@@ -416,17 +452,33 @@ public long CostMicros(LlmPricePoint price, int inputTokens, int outputTokens, i
   return (long)Math.Ceiling(cost);
 }
 
-/// ⭐ THE PRICE A CALL'S PROMPT IS RESERVED AT: input — or, when the request may write the provider's cache, the dearest
-/// way its prompt may be written. A request with cache breakpoints can be charged the cache-write price for its whole
-/// prompt, and one that lasts an hour (`LlmCacheLifetime.OneHour`) the hour's price, so the reservation holds room for
-/// that rather than for the input price below it.
-LlmPricePoint ReservedPrice(LlmPricePoint price, LlmWalk walk) {
+/// ⭐ THE PRICE A CALL'S PROMPT IS RESERVED AT: the dearest rate the provider may write this request at, from how it
+/// caches the model (`LlmCaching`), so the reservation never holds less than the provider may bill.
+///   - `Automatic` (OpenAI, Gemini): any request may be written, at any lifetime — the dearest write price.
+///   - `None` (a provider that says nothing): the same, whatever the request holds — it may cache by itself (gpt-5.6
+///     behind a proxy or another endpoint writes a one-off prompt at 1.25 times input), so every call is held at the
+///     dearest write price: the price book's conservative 1.25 and 2 times `Input` unless its price says less.
+///   - `Explicit` (Anthropic): the long write price when the request holds `Shared` or `Session` content; the short one
+///     when a round of tools follows; else `Input`. Its kit places every mark, and places no other (`CachingOf`).
+///   - `Never` (a provider that caches nothing): `Input` — nothing is ever written, whatever the price says a write costs.
+/// A provider whose writes are settled beside the prompt (`WritesBesidePrompt`) is held at `Input` PLUS that write: its
+/// kit may charge a written token once as input and again as a write.
+LlmPricePoint ReservedPrice(LlmPricePoint price, LlmWalk walk, LlmCaching caching) {
   var prompt = price.Input;
-  if (walk.WritesCache && price.CacheWrite > prompt) { prompt = price.CacheWrite; }
-  if (walk.WritesCacheHour && price.CacheWriteHour > prompt) { prompt = price.CacheWriteHour; }
+  if (walk.SendsNoPrompt || caching.Kind == LlmCacheKind.Never) { return PricedAt(price, prompt); }
+  var always = caching.Kind != LlmCacheKind.Explicit;
+  var write = 0m;
+  if ((always || walk.WritesLong) && price.CacheWriteHour > write) { write = price.CacheWriteHour; }
+  if ((always || walk.WritesRound) && price.CacheWrite > write) { write = price.CacheWrite; }
+  if (caching.WritesBesidePrompt) { return PricedAt(price, prompt + write); }
+  return PricedAt(price, write > prompt ? write : prompt);
+}
+
+/// `price` with its prompt priced at `prompt`.
+LlmPricePoint PricedAt(LlmPricePoint price, decimal prompt) {
   return new LlmPricePoint { Input = prompt, Output = price.Output, CacheRead = price.CacheRead, CacheWrite = price.CacheWrite,
                              CacheWriteHour = price.CacheWriteHour, WebSearch = price.WebSearch, WebFetch = price.WebFetch,
-                             Row = price.Row };
+                             InputWindow = price.InputWindow, Row = price.Row };
 }
 
 // ── the walk ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -461,10 +513,19 @@ class LlmWalk {
   public int Continuations = 0;
   /// The tokens the provider's tools may add to the prompt (`ProviderToolUseTokens` for each use allowed).
   public int UseTokens = 0;
-  /// The request may write the provider's cache (it has a breakpoint, or a cacheable system tier), and may write it to
-  /// last an hour — what the prompt is reserved at (`ReservedPrice`).
-  public bool WritesCache = false;
-  public bool WritesCacheHour = false;
+  /// The request holds `Shared` or `Session` content (`HoldsCacheableContent`), and offers a round of tools
+  /// (`OffersARound`) — what an `Explicit` provider writes at its long and its short lifetime, and so what the prompt is
+  /// reserved at (`ReservedPrice`).
+  public bool WritesLong = false;
+  public bool WritesRound = false;
+  /// Nothing is sent that a provider could cache: a model built to decide is sent the question, not a prompt. Held at
+  /// `Input` whatever the provider declares.
+  public bool SendsNoPrompt = false;
+  /// The candidates passed over for a provider tool the request offers and they do not run (`RunsTheServerTools`), one
+  /// line each — what the refusal names when no candidate served.
+  public string LacksServerTools = "";
+  /// The candidates passed over for a file the request carries and they do not read (`ReadsTheFiles`), one line each.
+  public string LacksFiles = "";
 }
 
 /// ⛔ THE KIT'S OWN MOST, which no app setting or client field raises: how many times a provider may continue a turn it
@@ -473,9 +534,20 @@ class LlmWalk {
 /// stops before a round that would pass what is held (`LlmRequest.TokensReserved`).
 internal int MostProviderContinuations() { return 2; }
 
-/// What one use of the provider's own tool is reserved as in prompt tokens: a search's results, a page read. The
-/// provider's own count is what the call is charged; this only keeps a reservation from reading them as free.
+/// What one use of the provider's own tool is reserved as in prompt tokens, unless the tool says otherwise
+/// (`UseTokensOf`): a search's results, a page read. The provider's own count is what the call is charged.
 internal int ProviderToolUseTokens(LlmServerToolKind kind) { return kind == LlmServerToolKind.WebSearch ? 2000 : 5000; }
+
+/// ⭐ WHAT ONE USE OF `tool` IS RESERVED AT, in prompt tokens. A web fetch: its bound (`MaxContentTokens`, 5000 unless
+/// said), which is also what the provider is sent — so a page read never costs more than was held for it. A web search:
+/// 2000, an allowance and not a bound, since no provider takes one — the results of a search are the provider's (a
+/// handful of results, each cut short by it), and the call is settled at its own count. A search that runs past the
+/// allowance is counted in full against the budgets and the month, which then refuse the next call that has no room:
+/// over is over, as for every settled call.
+internal int UseTokensOf(LlmServerTool tool) {
+  if (tool.Kind == LlmServerToolKind.WebFetch && tool.MaxContentTokens > 0) { return tool.MaxContentTokens; }
+  return ProviderToolUseTokens(tool.Kind);
+}
 
 /// A walk for `request`: a new call's id, with what its meter rows and its reservation read from the request.
 LlmWalk WalkFor(LlmRequest request) {
@@ -483,14 +555,12 @@ LlmWalk WalkFor(LlmRequest request) {
   foreach (var tool in request.ServerTools) {
     if (tool.Kind == LlmServerToolKind.WebSearch) { walk.MostWebSearches = walk.MostWebSearches + tool.MaxUses; }
     else { walk.MostWebFetches = walk.MostWebFetches + tool.MaxUses; }
-    walk.UseTokens = walk.UseTokens + tool.MaxUses * ProviderToolUseTokens(tool.Kind);
+    walk.UseTokens = walk.UseTokens + tool.MaxUses * UseTokensOf(tool);
   }
   walk.Continuations = request.ServerTools.Count > 0 ? MostProviderContinuations() : 0;
   walk.Effort = request.Effort == null ? "" : request.Effort!.ToString();
-  foreach (var b in BreakpointsAsked(request)) {
-    walk.WritesCache = true;
-    if (b.Lifetime == LlmCacheLifetime.OneHour) { walk.WritesCacheHour = true; }
-  }
+  walk.WritesLong = HoldsCacheableContent(request);
+  walk.WritesRound = OffersARound(request);
   return walk;
 }
 
@@ -541,10 +611,8 @@ LlmRoutingDecision RouteOrRefuse(LlmTaskFacts facts) { return KeyedRouteOrRefuse
 internal LlmAdmission KeyedAdmit(LlmWalk walk, ModelCallKind kind, string name, LlmModel model, LlmTaskFacts facts,
                    LlmRoutingDecision route, LlmCall call, int outTokens, LlmKey? key) {
   var price = PriceOf(name);
-  // The provider's own tools at the most uses the request allows: a search is priced, and held, before it is made.
-  // The prompt at the dearest way it may be written to the provider's cache (`ReservedPrice`).
-  var estimate = CostMicros(ReservedPrice(price, walk), ReservedInputTokens(walk, outTokens), ReservedOutputTokens(walk, outTokens),
-                            0, 0, walk.MostWebSearches, walk.MostWebFetches);
+  // What `Llm.ReserveFor` answers, by the same function: the two cannot drift apart.
+  var estimate = ReservedMicrosOf(walk, price, CachingOn(model, key), outTokens);
   if (walk.MostWebSearches > 0 && price.WebSearch == 0 && (price.Input > 0 || price.Output > 0)) {
     // A model priced for its tokens and not for its searches: the provider still charges for them, and the app's money
     // budgets would not see it.
@@ -624,18 +692,15 @@ LlmRoutingDecision StepDownOrStop(LlmWalk walk, LlmHoldResult refused, LlmTaskFa
 }
 
 /// The provider answered: settle what was held at what it actually cost, and write the attempt's meter row.
-/// Answers the cost. `reported` is false when the provider's counts never came (a stream without its closing event):
-/// the month then keeps what was reserved for the call.
+/// Answers the cost. (A stream whose counts never came is settled at an estimate: `BrokenStreamSettled`.)
 long Served(LlmAdmission admission, int inputTokens, int outputTokens, int cacheReadTokens, int cacheWriteTokens,
-            DateTime started, string? note, bool reported = true, int webSearches = 0, int webFetches = 0,
-            int cacheWriteHourTokens = 0) {
+            DateTime started, string? note, int webSearches = 0, int webFetches = 0, int cacheWriteHourTokens = 0) {
   var cost = CostMicros(admission.Price, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, webSearches, webFetches,
                         cacheWriteHourTokens);
   // Every token the provider reported counts toward the month an organisation's ceiling is judged on (OP-FP2), held
   // or not — settled against what was reserved for it (OP-FP2b).
   var tokens = (long)inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens;
   if (tokens < 0) { tokens = 0; }
-  if (!reported) { tokens = admission.OrgReserved; }
   if (admission.Held || tokens > 0 || admission.OrgReserved > 0) {
     SettleModelSpend(admission.Opening.Call, cost, null, null, tokens, admission.OrgReserved, admission.OrgMonth);
   }
@@ -647,16 +712,73 @@ long Served(LlmAdmission admission, int inputTokens, int outputTokens, int cache
   return cost;
 }
 
-/// The provider failed: release what was held, write the attempt's meter row, and remember it for the next candidate.
-/// What was reserved of the organisation's month is given back — unless `began`: a stream that failed part-way had
-/// already been answered in part, and keeps its reservation.
-void Failed(LlmWalk walk, LlmAdmission admission, DateTime started, string said, bool began = false) {
-  var giveBack = began ? 0 : admission.OrgReserved;
+/// The provider failed before it answered: release what was held, give back what was reserved of the organisation's
+/// month, write the attempt's meter row, and remember it for the next candidate. (A stream that failed part-way had been
+/// answered in part: `BrokenStreamSettled`.)
+void Failed(LlmWalk walk, LlmAdmission admission, DateTime started, string said) {
+  var giveBack = admission.OrgReserved;
   if (admission.Held || giveBack > 0) { SettleModelSpend(admission.Opening.Call, 0, null, null, 0, giveBack, admission.OrgMonth); }
   RecordModelCall(admission.Opening, ModelCallOutcome.Failed, 0, 0, 0, 0, 0, MillisSince(started), said);
   walk.FailedBefore = admission.Opening.Model;
   walk.Problem = said;
   walk.Attempt = walk.Attempt + 1;
+}
+
+/// What a stream has shown so far, read off its events (`Saw`): the characters of answer it carried — text, a tool's
+/// arguments, a provider tool's call, the model's thinking, a citation — the characters of what the provider's own tools
+/// found (prompt, read by the model in the same turn), and the uses of those tools it began.
+class LlmStreamSeen {
+  public int AnswerChars = 0;
+  public int FoundChars = 0;
+  public int Searches = 0;
+  public int Fetches = 0;
+}
+
+/// Count one event of a stream into what it has shown.
+void Saw(LlmStreamSeen seen, LlmStreamEvent e) {
+  if (e.Kind == LlmStreamEventKind.TextDelta) { seen.AnswerChars = seen.AnswerChars + (e.Delta ?? "").Length; }
+  else if (e.Kind == LlmStreamEventKind.ToolInputDelta) { seen.AnswerChars = seen.AnswerChars + (e.InputDelta ?? "").Length; }
+  else if (e.Kind == LlmStreamEventKind.Citation) { seen.AnswerChars = seen.AnswerChars + (e.CitationJson ?? "").Length; }
+  else if (e.Kind == LlmStreamEventKind.ProviderBlock && e.Block != null) {
+    var b = e.Block!;
+    var made = (b.ProviderJson ?? "").Length;
+    if (b.Kind == LlmBlockKind.ServerToolResult) { seen.FoundChars = seen.FoundChars + made; }
+    else { seen.AnswerChars = seen.AnswerChars + made + (b.Text ?? "").Length; }
+    if (b.Kind == LlmBlockKind.ServerToolUse && b.ToolName == "web_search") { seen.Searches = seen.Searches + 1; }
+    if (b.Kind == LlmBlockKind.ServerToolUse && b.ToolName == "web_fetch") { seen.Fetches = seen.Fetches + 1; }
+  }
+}
+
+/// ⭐ A STREAM THAT BROKE, SETTLED AT THE KIT'S ESTIMATE — never at 0: it failed part-way (`failed`), or ended without its
+/// closing event, so the provider reported no usage, though it was asked and counted what it sent. The estimate is made
+/// from two things the kit holds:
+///   - WHAT WAS RESERVED: the prompt as the kit counted it to reserve the call (`walk.PromptTokens`), priced at the rate
+///     the call was reserved at (`ReservedPrice`, the dearest write the provider may make of it); and the cost is never
+///     more than was reserved (`ReservedMicros`).
+///   - WHAT WAS STREAMED SO FAR (`LlmStreamSeen`): the answer's characters, four to a token, as output; what the provider's
+///     own tools were seen to find, as prompt; and each of their uses seen begun, at the price book's price.
+/// The meter row carries those counts and that cost, marked `Estimated` (outcome `Failed` for a failure, else `Served`);
+/// the budgets settle at that cost; the organisation's month keeps the tokens reserved for the call. Answers the cost.
+long BrokenStreamSettled(LlmWalk walk, LlmAdmission admission, LlmCaching caching, LlmStreamSeen seen, DateTime started,
+                         string said, bool failed) {
+  var prompt = (walk.PromptTokens > 0 ? walk.PromptTokens : 0) + (seen.FoundChars + 3) / 4;
+  var answer = (seen.AnswerChars + 3) / 4;
+  var cost = CostMicros(ReservedPrice(admission.Price, walk, caching), prompt, answer, 0, 0, seen.Searches, seen.Fetches);
+  var held = admission.Opening.ReservedMicros;
+  if (held > 0 && cost > held) { cost = held; }
+  if (admission.Held || admission.OrgReserved > 0) {
+    SettleModelSpend(admission.Opening.Call, cost, null, null, admission.OrgReserved, admission.OrgReserved, admission.OrgMonth);
+  }
+  Ai.CountGeneration(prompt + answer, cost);
+  RecordModelCall(admission.Opening, failed ? ModelCallOutcome.Failed : ModelCallOutcome.Served, prompt, answer, 0, 0, cost,
+    MillisSince(started), said + " Settled at the kit's estimate: the prompt as it was reserved and the answer streamed so far.",
+    seen.Searches, seen.Fetches, 0, true);
+  if (failed) {
+    walk.FailedBefore = admission.Opening.Model;
+    walk.Problem = said;
+    walk.Attempt = walk.Attempt + 1;
+  }
+  return cost;
 }
 
 /// No candidate served: fail as the last provider failed, or refuse.
@@ -665,7 +787,56 @@ void NoneServed(LlmWalk walk) {
   // Nothing was sent, and the organisation's list kept a candidate from it: the organisation's refusal.
   if (walk.OutsideTheList != "") { RefuseOutsideTheList(walk.OutsideTheList); }
   if (walk.Problem != "") { throw new LlmBusy(walk.Problem); }
+  if (walk.LacksServerTools != "") {
+    throw new LlmRouteDenied("No model this call may go to runs the provider's own tools it offers ("
+      + walk.LacksServerTools + "). Offer a model only what `LlmModel.ServerTools()` lists for it, or let the call go to one "
+      + "that runs them. Nothing was sent.");
+  }
+  if (walk.LacksFiles != "") {
+    throw new LlmRouteDenied("No model this call may go to reads the files it carries (" + walk.LacksFiles + "). Send a "
+      + "file only to a model whose `LlmModel.Files()` lists its kind, or let the call go to one that reads it. Nothing was sent.");
+  }
   throw new LlmRouteDenied("No model this app's routing admits for this call can serve it.");
+}
+
+/// ⛔ A MODEL IS SENT ONLY THE FILES IT READS: whether candidate `name` reads every kind of file the request carries — a
+/// picture (`Image`), a PDF (`Document`) — as `LlmModel.Files()` says (on a keyed call, the key's client's answer for it).
+/// One that does not is passed over before anything is held or sent, and what it lacks is kept on the walk — what the
+/// refusal names when no candidate reads them (`NoneServed`). So a file never goes to a provider that cannot read it.
+bool ReadsTheFiles(LlmWalk walk, string name, LlmModel model, LlmKey? key, LlmRequest request) {
+  List<LlmBlockKind> carried = [];
+  foreach (var m in request.Messages) {
+    foreach (var b in m.Content) {
+      if ((b.Kind == LlmBlockKind.Image || b.Kind == LlmBlockKind.Document) && !carried.Contains(b.Kind)) { carried.Add(b.Kind); }
+    }
+  }
+  if (carried.Count == 0) { return true; }
+  var reads = key == null ? model.Files() : key!.FilesOf(model.ProviderModel());
+  List<string> lacks = [];
+  foreach (var kind in carried) {
+    if (!reads.Contains(kind)) { lacks.Add(kind == LlmBlockKind.Image ? "picture" : "PDF"); }
+  }
+  if (lacks.Count == 0) { return true; }
+  var line = name + " reads no " + string.Join(" or ", lacks);
+  walk.LacksFiles = walk.LacksFiles == "" ? line : walk.LacksFiles + "; " + line;
+  return false;
+}
+
+/// ⛔ A MODEL IS SENT ONLY THE PROVIDER'S TOOLS IT RUNS: whether candidate `name` runs every kind the request offers
+/// (`LlmModel.ServerTools()` — on a keyed call, the key's client's answer for it). One that does not is passed over before
+/// anything is held or sent, as a model that does not chat is, and what it lacks is kept on the walk — what the refusal
+/// names when no candidate runs them (`NoneServed`). So what a model says it runs is what a call does.
+bool RunsTheServerTools(LlmWalk walk, string name, LlmModel model, LlmKey? key, LlmRequest request) {
+  if (request.ServerTools.Count == 0) { return true; }
+  var runs = key == null ? model.ServerTools() : key!.ServerToolsOf(model.ProviderModel());
+  List<string> lacks = [];
+  foreach (var tool in request.ServerTools) {
+    if (!runs.Contains(tool.Kind)) { lacks.Add(tool.Kind.ToString()); }
+  }
+  if (lacks.Count == 0) { return true; }
+  var line = name + " runs no " + string.Join(" or ", lacks);
+  walk.LacksServerTools = walk.LacksServerTools == "" ? line : walk.LacksServerTools + "; " + line;
+  return false;
 }
 
 // ── the call ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -683,7 +854,7 @@ public LlmResult CompleteWith(LlmRequest request, LlmCall call) {
   RequireToolsFromTheAgentsKit(request);
   RequireProviderBlocksInTheModelsTurn(request);
   RequireProviderWebToolsAllowed(request);
-  RequireCacheBreakpointsInOrder(request);
+  RequireCacheOrder(request);
   RequireGeneration();
   var key = KeyFor(call);
   var walk = WalkFor(request);
@@ -698,6 +869,8 @@ public LlmResult CompleteWith(LlmRequest request, LlmCall call) {
     walk.Tried.Add(name);
     var model = ModelNamed(name);
     if (!ChatsOn(model, key)) { continue; }
+    if (!RunsTheServerTools(walk, name, model, key, request)) { continue; }
+    if (!ReadsTheFiles(walk, name, model, key, request)) { continue; }
 
     // The ceiling is asked for the kit's own count, made here from the request as it will be sent, and the provider is
     // sent no bigger bound than the one checked (ORGPOL OP-FP2b).
@@ -730,7 +903,7 @@ public LlmResult CompleteWith(LlmRequest request, LlmCall call) {
     }
     if (response != null) {
       var cost = Served(admission, response!.InputTokens, response!.OutputTokens, response!.CacheReadTokens,
-                        response!.CacheCreationTokens, started, null, true, response!.WebSearches, response!.WebFetches,
+                        response!.CacheCreationTokens, started, null, response!.WebSearches, response!.WebFetches,
                         response!.CacheCreationHourTokens);
       return new LlmResult { Response = response!, Model = name, CostMicros = cost, Call = walk.Call,
                              Attempts = walk.Attempt + 1, RouteRule = route.RuleId };
@@ -738,6 +911,47 @@ public LlmResult CompleteWith(LlmRequest request, LlmCall call) {
   }
   NoneServed(walk);
   throw new LlmRouteDenied("No model served this call.");
+}
+
+/// ⭐ WHAT ONE CANDIDATE IS RESERVED, in millionths of a dollar — `ModelCall.ReservedMicros`, and what `Llm.ReserveFor`
+/// answers: the prompt of every round allowed at the dearest rate the provider may write it (`ReservedPrice`), the answer's
+/// bound for every round, and the provider's own tools at the most uses the request allows — a search is priced, and
+/// held, before it is made.
+internal long ReservedMicrosOf(LlmWalk walk, LlmPricePoint price, LlmCaching caching, int outTokens) {
+  return CostMicros(ReservedPrice(price, walk, caching), ReservedInputTokens(walk, outTokens), ReservedOutputTokens(walk, outTokens),
+                    0, 0, walk.MostWebSearches, walk.MostWebFetches);
+}
+
+/// How a model's prompts are cached on this call: by the key's client when it runs on one, else by its own.
+LlmCaching CachingOn(LlmModel model, LlmKey? key) { return key == null ? model.Caching() : key!.CachingOf(model.ProviderModel()); }
+
+/// ⭐ `Llm.ReserveFor` — what `CompleteWith` / `StreamWith` would reserve for `request` on the app's model `name`, as the
+/// call itself works it out: on the kit's own copy, its order checked first (`RequireCacheOrder`), on the key a call that
+/// names `name` and `keyId` runs on (null: the one a call naming no key runs on), with the price in force now. Pure: it
+/// routes, holds, records and sends nothing, and judges no budget, ceiling or switch — it answers what would be held,
+/// not whether it would be admitted.
+internal long ReservationFor(LlmRequest request, string name, string? keyId) {
+  var copy = SentCopyOf(request);
+  RequireCacheOrder(copy);
+  var model = ModelNamed(name);
+  var key = KeyFor(new LlmCall { Model = name, Key = keyId });
+  var walk = WalkFor(copy);
+  walk.PromptTokens = EstimateTokens(copy);
+  return ReservedMicrosOf(walk, PriceOf(name), CachingOn(model, key), OutputBound(copy.MaxTokens ?? 0, model));
+}
+
+/// ⭐ `Llm.ReserveFor(promptTokens, answerTokens, …)` — the same function as a call, on a walk that holds a prompt of that
+/// size written at the dearest rate the provider may write it (reused content and a round of tools: `WritesLong`,
+/// `WritesRound`), with no provider tools. Pure, as `ReservationFor`.
+internal long ReservationForTokens(int promptTokens, int answerTokens, string name, string? keyId) {
+  if (promptTokens < 0 || answerTokens < 0) {
+    throw new ArgumentException($"A reservation is asked for 0 or more tokens of prompt and of answer, not {promptTokens} "
+      + $"and {answerTokens}.");
+  }
+  var model = ModelNamed(name);
+  var key = KeyFor(new LlmCall { Model = name, Key = keyId });
+  var walk = new LlmWalk { PromptTokens = promptTokens, WritesLong = true, WritesRound = true };
+  return ReservedMicrosOf(walk, PriceOf(name), CachingOn(model, key), OutputBound(answerTokens, model));
 }
 
 /// Whether a model can chat on this call: through the key's client when it runs on one, else through its own.

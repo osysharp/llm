@@ -1,0 +1,178 @@
+// An app narrows a column of the kit's own entity: the bank's designers read the meter, never what a call cost
+// (tests/model/designers.osy — `partial entity ModelCall { security { deny read CostMicros, ReservedMicros when
+// IsDesigner; } }`). It holds on every path a designer reads the meter by — a query, an aggregate, a filter, an include
+// of the kit's row from the app's own, REST, MCP and a live page — while the kit's own bookkeeping goes on counting
+// the real figures, and nobody the kit did not let read the meter reads any more of it.
+using Osysharp.Llm;
+using SeedBank;
+
+[TestFixture(Bank)]
+void Studio() {
+  new Keeper { Name = "Dana", Designer = true };
+}
+
+/// A designer: reads the meter, never the money.
+principal Dana => Keeper.Single(k => k.Name == "Dana");
+
+/// One call by the curator — 1000 tokens in, 200 out on the small model: 2000 millionths — and the lot it was for.
+void OneCallForTheLot() {
+  ScriptedAnswer.Stub((model, request) => Scripted.Text("Early beans.", 1000, 200));
+  runas (Ines) { Summarise("beans"); UnitOfWork.Commit(); }
+  runas (Tove) {
+    new LotCall { Lot = SeedLot.Single(l => l.Code == "A1"), Call = ModelCall.Single() };
+    UnitOfWork.Commit();
+  }
+}
+
+/// Whether a response carries the call's cost, 2000, as a value of its own — never as part of a longer number (the route
+/// facts name the Large model's input window, 200000 tokens) nor of an id.
+bool ShowsTheCost(string text) { return Regex.IsMatch(text, ":\\s*2000\\s*[,}\\]]"); }
+
+// ── in the app ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+[Test(Studio)]
+void a_designer_reads_the_calls_but_never_what_they_cost() {
+  OneCallForTheLot();
+  runas (Dana) {
+    var row = ModelCall.Single();
+    Assert.Equal("Small", row.Model);                    // the row is hers to read…
+    Assert.Equal(1000, row.InputTokens);
+    Assert.True(Security.IsMasked(row.CostMicros));      // …its cost is not
+    Assert.True(Security.IsMasked(row.ReservedMicros));
+    Assert.Equal(0, MeterTotal());                       // an aggregate is computed over what she may read
+    Assert.Equal(0, DearCalls(0));                       // a filter on the column matches as if it were null
+  }
+  runas (Ines) {                                         // the curator reads the same rows in full
+    Assert.False(Security.IsMasked(ModelCall.Single().CostMicros));
+    Assert.Equal(2000, MeterTotal());
+    Assert.Equal(1, DearCalls(0));
+  }
+}
+
+[Test(Studio)]
+void a_designer_reads_no_cost_through_an_include_of_the_kits_row() {
+  OneCallForTheLot();
+  runas (Dana) {
+    Assert.Equal(0, LotCallCosts());                     // the call, included in the lot's read
+    Assert.Equal(0, LotCallCostsWithPrice());            // two hops, joined in one statement
+    Assert.Equal(0, LotsDearerThan(0));                  // a filter through the reference
+  }
+  runas (Ines) {
+    Assert.Equal(2000, LotCallCosts());
+    Assert.Equal(2000, LotCallCostsWithPrice());
+    Assert.Equal(1, LotsDearerThan(0));
+  }
+}
+
+// ── over REST and MCP ───────────────────────────────────────────────────────────────────────────────────────────────
+
+[Test(Studio)]
+void a_designer_reads_no_cost_over_rest_or_mcp() {
+  OneCallForTheLot();
+  var dana = Api.TokenFor(Dana);
+  var ines = Api.TokenFor(Ines);
+
+  var calls = Api.Get("/api/rest/v1/meter/entities/ModelCall", bearer: dana);
+  Assert.Equal(200, calls.StatusCode);
+  Assert.True(calls.Body.Contains("scripted-small"), calls.Body);
+  Assert.False(ShowsTheCost(calls.Body), calls.Body);
+  Assert.True(ShowsTheCost(Api.Get("/api/rest/v1/meter/entities/ModelCall", bearer: ines).Body));
+
+  // A filter on the column finds nothing for her, and the curator's same filter finds the call.
+  Assert.False(Api.Get("/api/rest/v1/meter/entities/ModelCall?$filter=costMicros gt 0", bearer: dana).Body.Contains("scripted-small"));
+  Assert.True(Api.Get("/api/rest/v1/meter/entities/ModelCall?$filter=costMicros gt 0", bearer: ines).Body.Contains("scripted-small"));
+
+  // The kit's row expanded from the app's own.
+  var lots = Api.Get("/api/rest/v1/meter/entities/LotCall?$expand=call", bearer: dana);
+  Assert.Equal(200, lots.StatusCode);
+  Assert.True(lots.Body.Contains("scripted-small"), lots.Body);
+  Assert.False(ShowsTheCost(lots.Body), lots.Body);
+  Assert.True(ShowsTheCost(Api.Get("/api/rest/v1/meter/entities/LotCall?$expand=call", bearer: ines).Body));
+
+  // The MCP tool, and a filter through it.
+  var tool = Mcp.Call("query_ModelCall", "{}", bearer: dana);
+  Assert.False(tool.IsError, tool.Text);
+  Assert.True(tool.Text.Contains("scripted-small"), tool.Text);
+  Assert.False(ShowsTheCost(tool.Text), tool.Text);
+  Assert.False(Mcp.Call("query_ModelCall", "{\"filter\":\"CostMicros > 0\"}", bearer: dana).Text.Contains("scripted-small"));
+  Assert.True(ShowsTheCost(Mcp.Call("query_ModelCall", "{}", bearer: ines).Text));
+}
+
+// ── on a live page ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+[Test(Studio)]
+void a_designer_reads_no_cost_on_a_live_page_nor_in_what_it_is_pushed() {
+  OneCallForTheLot();
+  Ui.SignInAs(Dana);
+  Ui.Visit("/meter");
+  Assert.Visible("cost withheld");
+  Assert.Hidden("cost 2000");
+
+  // Another call — on the large model, 20000 millionths — made at somebody else's desk, reaches her page without its cost.
+  runas (Ines) { SummariseWith("Large", "oats"); UnitOfWork.Commit(); }
+  Ui.AwaitChange(ModelCall);
+  Assert.Visible("Large for");
+  Assert.Hidden("cost 20000");
+  Assert.Hidden("cost 2000");
+
+  Ui.SignInAs(Ines);
+  Ui.Visit("/meter");
+  Assert.Visible("cost 2000");
+  Assert.Visible("cost 20000");
+}
+
+// ── the kit's own bookkeeping, and nobody else ──────────────────────────────────────────────────────────────────────
+
+[Test(Studio)]
+void a_designers_calls_are_held_and_settled_at_what_they_really_cost() {
+  ScriptedAnswer.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
+  runas (Tove) { SetBudget("app", "", LlmBudgetWindow.Day, 0.01m); UnitOfWork.Commit(); }      // a cent a day
+
+  runas (Dana) {
+    Summarise("beans");       // reserves 5012 of 10000, costs 2000
+    Summarise("beans");       // 2000 spent + 5012 fits
+    Summarise("beans");       // 4000 + 5012 fits; 6000 spent
+    // 6000 + 5012 does not: the kit's hold reads the real spend, whatever she may read of the meter.
+    var refused = Assert.Throws<LlmBudgetExceeded>(() => Summarise("beans"));
+    Assert.Equal(4000, refused.LeftMicros);
+    Assert.Equal(0, MeterTotal());
+    // The meter's own figure reads as its caller does — she is told nothing of the cost there either.
+    Assert.Equal(0m, SpentOn("app:"));
+  }
+  runas (Tove) {
+    var spend = LlmSpend.Single();
+    Assert.Equal(6000, spend.SpentMicros);
+    Assert.Equal(3, spend.Calls);
+    Assert.Equal(0.006m, SpentIn("app", "", LlmBudgetWindow.Day));
+    Assert.Equal(6000, MeterTotal());
+    Assert.Equal(0.006m, SpentOn("app:"));
+  }
+}
+
+// A mask that names everybody but the treasurer (`deny read ReservedMicros when !ManagesModelSpend`) is not a mask on
+// the app itself: code that runs AS the app — an `[On]` handler here, a kit's bookkeeping that settles a call the same
+// way — still reads the real figure, so nothing the kit counts that way goes to 0.
+[Test(Studio)]
+void code_that_runs_as_the_app_reads_what_a_call_held_past_the_apps_mask() {
+  ScriptedAnswer.Stub((model, request) => Scripted.Text("Early beans.", 1000, 200));
+  runas (Ines) {
+    Summarise("beans");
+    Assert.True(Security.IsMasked(ModelCall.Single().ReservedMicros));     // the curator is not the treasurer
+    Raise(new MeterAsked { Why = "the month's close" });
+    UnitOfWork.Commit();
+  }
+  Background.Settle();
+  long held = 0;
+  runas (Tove) { held = ModelCall.Single().ReservedMicros; }
+  Assert.True(held > 0, "the call held nothing");
+  runas (Ines) { Assert.Equal(held.ToString(), Heard.Single(h => h.What == "held in all").About); }
+}
+
+[Test(Studio)]
+void narrowing_the_meter_lets_nobody_read_more_of_it() {
+  OneCallForTheLot();
+  runas (Omar) { Assert.Equal(0, ModelCall.Count()); }      // the kit lets him read no call, and still does not
+  runas (Rut)  { Assert.Equal(0, ModelCall.Count()); }
+  runas (Dana) { Assert.Equal(1, ModelCall.Count()); }      // the designer reads what the kit let her — no less, no more
+  Assert.False(Api.Get("/api/rest/v1/meter/entities/ModelCall", bearer: Api.TokenFor(Omar)).Body.Contains("scripted-small"));
+}

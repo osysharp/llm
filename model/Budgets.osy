@@ -33,6 +33,63 @@ public entity LlmBudget {
   }
 }
 
+/// What a change did to a budget (`LlmBudgetChange.Kind`).
+public enum LlmBudgetChangeKind {
+  /// Made, or its limit, step-down or warning share set again (`SetBudget`).
+  Set,
+  /// Taken away, with what was counted against it (`RemoveBudget`).
+  Removed,
+}
+
+/// ⭐ ONE CHANGE TO A BUDGET: who made it, why, when, and what the budget became — one row for every `SetBudget` and
+/// `RemoveBudget`, written by them alone and never changed, so a budget's history is read back whole:
+///
+///     SetBudget("product", p.Key, LlmBudgetWindow.Day, 5, why: "Launch week: the designer answers more");
+///     var history = LlmBudgetChange.Where(c => c.Scope == "product" && c.Subject == p.Key).OrderBy(c => c.At).ToList();
+///
+/// Read by whoever reads or manages model spend. A person taken off the meter (`ForgetModelCallRequester`) is taken off
+/// the changes they made, and the history of a budget that named them goes with it.
+public entity LlmBudgetChange {
+  /// The budget: its scope, its subject ("" for every subject of the kind) and its window.
+  [Required, Immutable, MaxLength(80), Index] string Scope;
+  [Immutable, MaxLength(200)] string Subject = "";
+  [Immutable] LlmBudgetWindow Window = LlmBudgetWindow.Day;
+  [Immutable] LlmBudgetChangeKind Kind = LlmBudgetChangeKind.Set;
+  /// The limit it was set to, in millionths of a US dollar (0 when removed), and the limit it had before — null when
+  /// there was no budget.
+  [Immutable] long LimitMicros = 0;
+  [Immutable] long? WasMicros;
+  /// What it was set to do at its limit, and the share it warns at.
+  [Immutable] LlmOnLimit OnLimit = LlmOnLimit.Stop;
+  [Immutable] decimal WarnAt = 0.8m;
+  /// ⭐ WHO CHANGED IT, by their id, as the meter keeps who a call ran for (`ModelCall.Requester`): the signed-in person,
+  /// or the actor the code ran as. Null for the app's own code, and once they were taken off the meter — `ByErased` tells
+  /// the two apart.
+  [Index, Classification(Personal.Identity)] Guid? By;
+  /// ⭐ A PERSON MADE IT AND WAS TAKEN OFF THE METER (`ForgetModelCallRequester`), and when: the row keeps that somebody
+  /// did, never who. False with `By` null: the app's own code made it.
+  bool ByErased = false;
+  DateTime? ByErasedAt;
+  /// ⭐ WHY, in the words of whoever changed it (`SetBudget(…, why:)`). "" when they gave none.
+  [Immutable, MaxLength(600)] string Why = "";
+  [Immutable] DateTime At = DateTime.UtcNow;
+
+  security {
+    allow read when ManagesModelSpend || ReadsModelUsage;
+    allow create, update, delete when ManagesModelSpend;
+    // SECURITY-INVARIANT(llm-a-budgets-history-is-written-only-by-its-changes): a row is written only by the change it
+    // records (`SetBudget`, `RemoveBudget`), never by a request or another function, and afterwards only loses who made
+    // it, through `ForgetModelCallRequester`, which marks it `ByErased` with when — so the history says a person was
+    // erased, never that nobody made the change — and deletes the history of a budget naming the person forgotten.
+    // Nothing else deletes a row or touches who made it. Failure mode: whoever manages spend writes a change under
+    // somebody else's name, rewrites why a limit was raised, deletes a change, or blanks who made one so it reads as the
+    // app's own. Guarded by tests/budgets.test.osy `every_budget_change_says_who_made_it_and_why`.
+    deny create except via SetBudget, RemoveBudget;
+    deny update By, ByErased, ByErasedAt except via ForgetModelCallRequester;
+    deny delete except via ForgetModelCallRequester;
+  }
+}
+
 /// What one subject has spent against one budget in one period — the app's own calls and the calls made somewhere else
 /// and recorded on its meter (`RecordOutsideModelCall`), which count the same; `OutsideMicros` is how much of it was those.
 ///
@@ -197,32 +254,50 @@ public sealed class LlmBudgetSpent {
 
 /// Set the budget for `scope` (and `subject` within it — "" for every subject, each on its own) in `window` to
 /// `limit` US dollars. Setting one that exists changes its limit; what was already spent this period still counts.
+/// `why` says why, in a line: the change is kept with it, with who made it and when (`LlmBudgetChange`).
 [Server, Authorize(ManagesModelSpend)]
 public void SetBudget(string scope, string subject, LlmBudgetWindow window, decimal limit,
-                      LlmOnLimit onLimit = LlmOnLimit.Stop, decimal warnAt = 0.8m) {
+                      LlmOnLimit onLimit = LlmOnLimit.Stop, decimal warnAt = 0.8m, string why = "") {
   if (scope.Trim() == "" || scope.IndexOf(":") >= 0) {
     throw new ValidationException("A budget's scope is one word — \"app\", \"requester\", \"task\" — without a colon; the subject goes beside it.");
   }
   if (limit < 0) { throw new ValidationException("A budget's limit cannot be negative. Set 0 to allow nothing."); }
+  var reason = BudgetChangeReason(why);
   var micros = (long)Math.Round(limit * 1000000m);
   var budget = LlmBudget.FirstOrDefault(b => b.Scope == scope && b.Subject == subject && b.Window == window);
+  long? was = null;
   if (budget == null) {
     new LlmBudget { Scope = scope, Subject = subject, Window = window, LimitMicros = micros, OnLimit = onLimit, WarnAt = warnAt };
   } else {
+    was = budget.LimitMicros;
     budget.LimitMicros = micros;
     budget.OnLimit = onLimit;
     budget.WarnAt = warnAt;
   }
+  new LlmBudgetChange { Scope = scope, Subject = subject, Window = window, Kind = LlmBudgetChangeKind.Set, LimitMicros = micros,
+                        WasMicros = was, OnLimit = onLimit, WarnAt = warnAt, By = CurrentRequester(), Why = reason };
 }
 
-/// Remove a budget, and what was counted against it. False when there was none.
+/// Remove a budget, and what was counted against it. False when there was none. `why` says why; the removal is kept with
+/// it, with who made it and when (`LlmBudgetChange`).
 [Server, Authorize(ManagesModelSpend)]
-public bool RemoveBudget(string scope, string subject, LlmBudgetWindow window) {
+public bool RemoveBudget(string scope, string subject, LlmBudgetWindow window, string why = "") {
+  var reason = BudgetChangeReason(why);
   var budget = LlmBudget.FirstOrDefault(b => b.Scope == scope && b.Subject == subject && b.Window == window);
   if (budget == null) { return false; }
+  new LlmBudgetChange { Scope = scope, Subject = subject, Window = window, Kind = LlmBudgetChangeKind.Removed, LimitMicros = 0,
+                        WasMicros = budget.LimitMicros, OnLimit = budget.OnLimit, WarnAt = budget.WarnAt, By = CurrentRequester(),
+                        Why = reason };
   foreach (var spend in LlmSpend.Where(s => s.Budget == budget).ToList()) { spend.Delete(); }
   budget.Delete();
   return true;
+}
+
+/// Why a budget changed, as it is kept: trimmed, at most 600 characters.
+string BudgetChangeReason(string why) {
+  var reason = why.Trim();
+  if (reason.Length > 600) { throw new ValidationException("Say why a budget changed in at most 600 characters."); }
+  return reason;
 }
 
 /// What `subject` has spent in `scope` this `window`, in US dollars — settled calls only, and the calls made somewhere

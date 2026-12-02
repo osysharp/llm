@@ -1,0 +1,25 @@
+// The bank's catalogue model is one its treasurer changes, from a moment on, and every change is kept: the app's setting
+// serves the catalogue with the model of the newest choice in force, read as STORED (`allow read via CatalogueModelId`).
+// It reads the clock, so the setting is worked out as the caller, in the caller's unit of work — the shape of an app
+// whose model is a setting a person changes, and prices in the same breath (PLATFORM-982).
+namespace SeedBank;
+
+/// One choice of the model the catalogue is written with.
+entity CatalogueModelChoice {
+  [Min(1)] int Number;
+  /// The provider's id for the model.
+  [Required, MaxLength(200)] string Model;
+  DateTime From = DateTime.UtcNow;
+  security {
+    allow read when ManagesModelSpend;
+    allow read via CatalogueModelId;
+    allow create when ManagesModelSpend;
+  }
+}
+
+/// The provider's id the catalogue is written with now: the newest choice in force, else the bank's first.
+public string CatalogueModelId() {
+  var now = DateTime.UtcNow;
+  var newest = CatalogueModelChoice.Where(c => c.From <= now).OrderByDescending(c => c.Number).FirstOrDefault();
+  return newest == null ? "scripted-catalogue" : newest!.Model;
+}

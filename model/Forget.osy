@@ -14,8 +14,9 @@ public bool ModelCallsInFlightFor(Guid requester) {
 /// ⭐ TAKE A PERSON OFF THE METER: every row of a call made for `requester` loses who it was for — the row, the model,
 /// the tokens and the cost stay, charged to the same app, model and named scopes as before — and what was counted
 /// against budgets of their own (a limit for each person, or one set for them by name) goes, with a budget that
-/// names them. With `before`, only what is older than that moment, and their budgets are left alone. Answers how
-/// many rows of the meter were theirs.
+/// names them and its history (`LlmBudgetChange`); the budget changes they made lose who made them, and say so
+/// (`ByErased`, `ByErasedAt`). With `before`, only
+/// what is older than that moment, and their budgets are left alone. Answers how many rows of the meter were theirs.
 ///
 /// Refused while a call for them is still on its way (`ModelCallsInFlightFor`).
 [Server, Authorize(ManagesModelSpend)]
@@ -36,6 +37,15 @@ public int ForgetModelCallRequester(Guid requester, DateTime? before = null) {
     foreach (var spend in LlmSpend.Where(s => s.Budget.Scope == "requester" && s.Subject == subject).ToList()) { spend.Delete(); }
     foreach (var budget in LlmBudget.Where(b => b.Scope == "requester" && b.Subject == subject).ToList()) { budget.Delete(); }
     foreach (var allowance in LlmAllowance.Where(a => a.Scope == scope).ToList()) { allowance.Delete(); }
+    // The history of a budget that named them, and their name on the changes they made.
+    foreach (var change in LlmBudgetChange.Where(c => c.Scope == "requester" && c.Subject == subject).ToList()) { change.Delete(); }
+    // Erased, not blanked: the row says a person made it and was taken off the meter, and when — never who.
+    var erasedAt = DateTime.UtcNow;
+    foreach (var change in LlmBudgetChange.Where(c => c.By == requester).ToList()) {
+      change.By = null;
+      change.ByErased = true;
+      change.ByErasedAt = erasedAt;
+    }
   } else {
     var day = DateOnly.FromDateTime(before!.Value);
     foreach (var spend in LlmSpend.Where(s => s.Budget.Scope == "requester" && s.Subject == subject && s.Period < day && s.Budget.Window != LlmBudgetWindow.Total).ToList()) {

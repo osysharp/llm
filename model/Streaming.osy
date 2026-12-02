@@ -8,6 +8,11 @@ namespace Osysharp.Llm;
 /// plain call's is. Once an answer has begun it is that model's: a failure part-way is recorded and raised — the
 /// reader has already seen the start of this answer, and another model would begin a different one.
 ///
+/// ⭐ A STREAM THAT BREAKS IS SETTLED AT AN ESTIMATE, NEVER AT 0: one that fails part-way, or ends without its closing
+/// event, reported no usage, yet the provider has been asked and has counted what it sent. Its meter row and its budgets
+/// take the kit's estimate (`BrokenStreamSettled`, `ModelCall.Estimated`); the organisation's month keeps what was
+/// reserved for it.
+///
 /// `Llm.Stream(request, call)` is this function.
 public stream<LlmStreamEvent> StreamWith(LlmRequest request, LlmCall call) {
   // The kit's own copy (`SentCopyOf`): judged, and handed to the provider for every round — what the app does to its
@@ -16,7 +21,7 @@ public stream<LlmStreamEvent> StreamWith(LlmRequest request, LlmCall call) {
   RequireToolsFromTheAgentsKit(request);
   RequireProviderBlocksInTheModelsTurn(request);
   RequireProviderWebToolsAllowed(request);
-  RequireCacheBreakpointsInOrder(request);
+  RequireCacheOrder(request);
   RequireGeneration();
   var key = KeyFor(call);
   var walk = WalkFor(request);
@@ -34,6 +39,8 @@ public stream<LlmStreamEvent> StreamWith(LlmRequest request, LlmCall call) {
     walk.Tried.Add(name);
     var model = ModelNamed(name);
     if (!ChatsOn(model, key)) { continue; }
+    if (!RunsTheServerTools(walk, name, model, key, request)) { continue; }
+    if (!ReadsTheFiles(walk, name, model, key, request)) { continue; }
 
     // The kit's own count, as `CompleteWith` makes it (ORGPOL OP-FP2b).
     var outTokens = OutputBound(maxOut, model);
@@ -56,6 +63,8 @@ public stream<LlmStreamEvent> StreamWith(LlmRequest request, LlmCall call) {
     var cacheWriteHour = 0;
     var webSearches = 0;
     var webFetches = 0;
+    // What the stream has shown so far — what a stream that breaks is settled from.
+    var seen = new LlmStreamSeen();
     LlmStreamEvent? closing = null;
     request.Model = model.ProviderModel();
     request.MaxTokens = outTokens;
@@ -66,6 +75,7 @@ public stream<LlmStreamEvent> StreamWith(LlmRequest request, LlmCall call) {
     try {
       foreach (var e in KeyedStreamOf(model, name, request, key)) {
         began = true;
+        Saw(seen, e);
         if (e.Kind == LlmStreamEventKind.MessageComplete) {
           complete = true;
           inputTokens = e.InputTokens;
@@ -83,15 +93,21 @@ public stream<LlmStreamEvent> StreamWith(LlmRequest request, LlmCall call) {
       }
       served = true;
     } catch (ExternalServiceException e) {
-      Failed(walk, admission, started, e.Message, began);
-      if (began) { throw; }
+      if (began) {
+        BrokenStreamSettled(walk, admission, CachingOn(model, key), seen, started, e.Message, true);
+        throw;
+      }
+      Failed(walk, admission, started, e.Message);
     } catch (Exception e) {
-      Failed(walk, admission, started, e.Message, began);
+      if (began) { BrokenStreamSettled(walk, admission, CachingOn(model, key), seen, started, e.Message, true); }
+      else { Failed(walk, admission, started, e.Message); }
       throw;
     }
-    if (served) {
-      var cost = Served(admission, inputTokens, outputTokens, cacheRead, cacheWrite, started,
-        complete ? null : "The stream ended without its closing event, so it reported no usage.", complete,
+    if (served && !complete) {
+      BrokenStreamSettled(walk, admission, CachingOn(model, key), seen, started,
+        "The stream ended without its closing event, so it reported no usage.", false);
+    } else if (served) {
+      var cost = Served(admission, inputTokens, outputTokens, cacheRead, cacheWrite, started, null,
         webSearches, webFetches, cacheWriteHour);
       if (closing != null) {
         closing!.Model = name;

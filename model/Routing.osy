@@ -81,6 +81,25 @@ public class LlmTaskFacts {
   /// ⛔ IT MAY ONLY NARROW. It is matched against what the router already admits, and naming something inadmissible is
   /// a DENIAL rather than an override — a request that could widen the envelope would make every policy advisory.
   public string? RequestedModel;
+
+  /// ⭐ THE INPUT WINDOW OF EVERY MODEL THE APP DECLARES, as `InputWindowOf(model)` answered when the call was made — the
+  /// price book's row, the app's declaration (`LlmPrice.InputWindow`), else the provider (`ILlmClient.InputWindowOf`).
+  /// Filled by the kit for an app that names a router, so a router reads a model's window here (`InputWindowOf` below)
+  /// and never declares it a second time, and a decision replayed from stored facts sees the windows it was made with.
+  /// A model that is not listed, or listed at 0, has no window anybody says.
+  public List<LlmModelWindow> InputWindows = [];
+
+  /// A model's input window in tokens, as the kit read it for this call (`InputWindows`); 0 when nobody says one.
+  public int InputWindowOf(string model) {
+    foreach (var w in InputWindows) { if (w.Model == model) { return w.Tokens; } }
+    return 0;
+  }
+}
+
+/// One model's input window, by the app's name for it (`LlmTaskFacts.InputWindows`).
+public class LlmModelWindow {
+  public string Model = "";
+  public int Tokens = 0;
 }
 
 /// Why one candidate did not survive. The point of recording it: *"why did this go to the expensive model in March"*

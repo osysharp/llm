@@ -69,8 +69,8 @@ public entity ModelCall {
   [Immutable] int OutputTokens = 0;
   [Immutable] int CacheReadTokens = 0;
   [Immutable] int CacheWriteTokens = 0;
-  /// Of `CacheWriteTokens`, those written to last an hour (`LlmCacheLifetime.OneHour`). The rest,
-  /// `CacheWriteTokens - CacheWriteHourTokens`, were written for five minutes.
+  /// Of `CacheWriteTokens`, those written for the provider's long lifetime (Anthropic's hour). The rest,
+  /// `CacheWriteTokens - CacheWriteHourTokens`, were written for its short one.
   [Immutable] int CacheWriteHourTokens = 0;
   /// How many times the provider's own web search and web fetch ran (`LlmRequest.ServerTools`), as it reported them.
   [Immutable] int WebSearches = 0;
@@ -79,6 +79,12 @@ public entity ModelCall {
   [Immutable, MaxLength(20)] string Effort = "";
   /// What it cost, in millionths of a US dollar, at the price in force when it was made.
   [Immutable] long CostMicros = 0;
+  /// ⭐ THE COUNTS AND THE COST ARE THE KIT'S ESTIMATE, NOT THE PROVIDER'S: a stream that broke before its closing event
+  /// (`MessageComplete`) reported no usage, so it is settled at what the kit can see — the prompt as the kit counted it
+  /// for the reservation, what the provider's tools were seen to add to it, and the answer streamed so far, four
+  /// characters to a token, the prompt at the rate it was reserved at; never more than was reserved. False: the
+  /// provider's own counts.
+  [Immutable] bool Estimated = false;
   /// The price-book row it was priced from. Null: the price on the model's own declaration.
   [Immutable] ModelPrice? Price;
   /// What was held against the budgets before the provider was called.
@@ -87,6 +93,10 @@ public entity ModelCall {
   /// What the provider said when it failed, or which budget refused — or, for a call made somewhere else, which budgets
   /// it took past their limit when it was counted.
   [Immutable, MaxLength(2000)] string? Problem;
+  /// The most tokens one request of the call held — its largest turn: prompt, cache and answer — as the recorder measured
+  /// it (`OutsideModelCall.PeakContextTokens`), read beside the model's window (`InputWindowOf`). 0: not reported; the
+  /// app's own calls report none, as a provider's counts are the call's sum.
+  [Immutable] int PeakContextTokens = 0;
 
   security {
     // Whoever manages spend reads the rows too: they are who deletes old ones and takes a person off them, and a row
@@ -120,15 +130,18 @@ public entity ModelPrice {
   [Immutable, Min(0)] decimal Input = 0;
   [Immutable, Min(0)] decimal Output = 0;
   [Immutable, Min(0)] decimal CacheRead = 0;
-  /// A million tokens written to the cache to last five minutes. Always stored: `SetModelPrice` writes 1.25 times `Input`
-  /// when not told (a row written before 3.11.0 holds `Input` there, as it was set then, and keeps it).
+  /// A million tokens written to the cache for the provider's short lifetime. Always stored: `SetModelPrice` writes the
+  /// provider's own rate when not told (a row written before 3.11.0 holds `Input` there, as it was set then, and keeps it).
   [Immutable, Min(0)] decimal CacheWrite = 0;
-  /// A million tokens written to the cache to last an hour. Null on a row set before the price book kept it: twice
-  /// `Input`, as `SetModelPrice` sets it.
+  /// A million tokens written to the cache for the provider's long lifetime (Anthropic's hour). Null on a row set before
+  /// the price book kept it: twice `Input`.
   [Immutable, Min(0)] decimal? CacheWriteHour;
   /// US dollars per THOUSAND uses of the provider's web search, and of its web fetch.
   [Immutable, Min(0)] decimal WebSearch = 0;
   [Immutable, Min(0)] decimal WebFetch = 0;
+  /// ⭐ THE MODEL'S INPUT WINDOW from this row on, in tokens — not a price, kept here so the price book holds what a
+  /// model is (`InputWindowOf`). Null: the row says none, and the app's declaration or the provider answers.
+  [Immutable, Min(1)] int? InputWindow;
 
   security {
     allow read when UsesModels || ReadsModelUsage || ManagesModelSpend;
@@ -137,21 +150,61 @@ public entity ModelPrice {
   }
 }
 
-/// From `from` on (now, when null), a million tokens on `model` cost this many US dollars. Cached reads cost what
-/// `input` does unless said; cache writes that last five minutes (`cacheWrite`) 1.25 times `input`, and writes that last
-/// an hour (`cacheWriteHour`) twice `input` — Anthropic's rates, and never less than a provider that writes the cache may
-/// bill; a thousand uses of the provider's web search (`webSearch`) and web fetch (`webFetch`) cost nothing unless said.
-/// Earlier calls keep the price they were made at, and a row already in the price book keeps the prices it was written
-/// with.
+/// From `from` on (now, when null), a million tokens on `model` cost this many US dollars. What is not said is read from
+/// how the model's provider caches it (`LlmModel.Caching()`): a cached read (`cacheRead`) at its read factor of `input`,
+/// a write for its short lifetime (`cacheWrite`) and for its long one (`cacheWriteHour`) at their write factors — exact on
+/// every provider that declares them. A model the app does not declare, or one whose provider declares nothing, keeps the
+/// conservative rates: reads at `input`, writes at 1.25 and 2 times it, never less than a provider may bill. A thousand
+/// uses of the provider's web search (`webSearch`) and web fetch (`webFetch`) cost nothing unless said. Earlier calls keep
+/// the price they were made at, and a row already in the price book keeps the prices it was written with.
+///
+/// `inputWindow` is the model's input window in tokens (`InputWindowOf`): null keeps the one the row in force says, so a
+/// new price does not lose it; 0 says none, leaving it to the app's declaration and the provider.
+///
+/// A price that says all three cache rates reads nothing of the app's models, so it may be set anywhere in a unit of work
+/// — before or after a change the app's models are read from (a model a person picks, kept as a row). One that leaves a
+/// rate unsaid reads them (`app.Llm`); when they cannot be read then — they read a change not saved yet — it is refused
+/// `ConflictException`, saying so, and nothing is written.
 [Server, Authorize(ManagesModelSpend)]
 public void SetModelPrice(string model, decimal input, decimal output, decimal? cacheRead = null, decimal? cacheWrite = null,
-                          DateTime? from = null, decimal webSearch = 0, decimal webFetch = 0, decimal? cacheWriteHour = null) {
+                          DateTime? from = null, decimal webSearch = 0, decimal webFetch = 0, decimal? cacheWriteHour = null,
+                          int? inputWindow = null) {
   if (model.Trim() == "") { throw new ValidationException("Name the model the price is for — the app's own name for it."); }
+  if (inputWindow != null && inputWindow! < 0) {
+    throw new ValidationException("A model's input window is a number of tokens: 0 to say none, or more.");
+  }
+  var caching = cacheRead == null || cacheWrite == null || cacheWriteHour == null ? CachingToPrice(model) : new LlmCaching();
+  var starts = from ?? DateTime.UtcNow;
+  int? window = inputWindow;
+  if (window == null) {
+    var inForce = ModelPrice.Where(p => p.Model == model && p.From <= starts).OrderByDescending(p => p.From).FirstOrDefault();
+    window = inForce == null ? null : inForce.InputWindow;
+  }
+  if (window != null && window! == 0) { window = null; }
   new ModelPrice {
-    Model = model, From = from ?? DateTime.UtcNow, Input = input, Output = output,
-    CacheRead = cacheRead ?? input, CacheWrite = cacheWrite ?? input * 1.25m, CacheWriteHour = cacheWriteHour ?? input * 2,
-    WebSearch = webSearch, WebFetch = webFetch,
+    Model = model, From = starts, Input = input, Output = output,
+    CacheRead = cacheRead ?? caching.DefaultCacheRead(input), CacheWrite = cacheWrite ?? caching.DefaultCacheWrite(input),
+    CacheWriteHour = cacheWriteHour ?? caching.DefaultCacheWriteLong(input),
+    WebSearch = webSearch, WebFetch = webFetch, InputWindow = window,
   };
+}
+
+/// How the app's model `model` is cached by its provider (`LlmModel.Caching()`), for the rates a price leaves unsaid;
+/// none for a model the app does not declare. Reading the app's models works out `app.Llm`, which may read the app's own
+/// rows — and a read of rows this unit of work changed and has not saved is refused. That is not a fault of the price:
+/// it is refused as one that cannot be set as things stand, in words that say what to do.
+LlmCaching CachingToPrice(string model) {
+  List<LlmModel> models;
+  try {
+    models = App.Setting<LlmSetup>().Models;
+  } catch (Exception e) {
+    Log.Warning($"SetModelPrice could not read the app's models (app.Llm) to price {model}'s cache: {e.Message}");
+    throw new ConflictException($"The price of {model} leaves its cache rates to be read from how its provider caches it, "
+      + "and the app's models (app.Llm) cannot be read now. Give cacheRead, cacheWrite and cacheWriteHour; or, if the app's "
+      + "models read a change this unit of work has not saved yet, set the price before that change or once it is saved.");
+  }
+  foreach (var m in models) { if (m.NameOf() == model) { return m.Caching(); } }
+  return new LlmCaching();
 }
 
 /// Everything a meter row says about an attempt before its outcome is known.
@@ -182,7 +235,8 @@ public class ModelCallOpening {
 [Server, Authorize(UsesModels), CommitsAlone]
 internal void RecordModelCall(ModelCallOpening opening, ModelCallOutcome outcome, int inputTokens, int outputTokens,
                               int cacheReadTokens, int cacheWriteTokens, long costMicros, int durationMs, string? problem,
-                              int webSearches = 0, int webFetches = 0, int cacheWriteHourTokens = 0) {
+                              int webSearches = 0, int webFetches = 0, int cacheWriteHourTokens = 0, bool estimated = false,
+                              int peakContextTokens = 0) {
   var price = opening.PriceRow == null ? null : ModelPrice.FirstOrDefault(p => p.Id == opening.PriceRow);
   new ModelCall {
     Call = opening.Call, Attempt = opening.Attempt, At = opening.At ?? DateTime.UtcNow, Kind = opening.Kind, Outcome = outcome,
@@ -192,7 +246,7 @@ internal void RecordModelCall(ModelCallOpening opening, ModelCallOutcome outcome
     Requester = opening.Requester, Scopes = opening.Scopes, Purpose = Clip(opening.Purpose, 200), Account = opening.Account,
     InputTokens = inputTokens, OutputTokens = outputTokens, CacheReadTokens = cacheReadTokens,
     CacheWriteTokens = cacheWriteTokens, CacheWriteHourTokens = cacheWriteHourTokens, WebSearches = webSearches, WebFetches = webFetches, Effort = opening.Effort,
-    CostMicros = costMicros, Price = price,
+    CostMicros = costMicros, Price = price, Estimated = estimated, PeakContextTokens = peakContextTokens,
     ReservedMicros = opening.ReservedMicros, DurationMs = durationMs,
     Problem = problem == null ? null : Clip(problem!, 2000),
   };
@@ -202,6 +256,7 @@ internal void RecordModelCall(ModelCallOpening opening, ModelCallOutcome outcome
 ///
 ///     RecordOutsideModelCall(new OutsideModelCall {
 ///       Model = "claude-opus-5-5", InputTokens = 41200, OutputTokens = 3900, CacheReadTokens = 380000,
+///       CacheWriteTokens = 52000, CacheWriteHourTokens = 48000, PeakContextTokens = 122050,
 ///       Cost = 1.42m, Account = "host-2 / Max B", At = startedAt, Purpose = "Build: nightly report",
 ///       Scopes = ["product:" + p.Id, "task:" + task.Id],
 ///     });
@@ -216,6 +271,9 @@ public class OutsideModelCall {
   public int CacheWriteTokens = 0;
   /// Of `CacheWriteTokens`, those written to last an hour — priced at the price book's `CacheWriteHour`.
   public int CacheWriteHourTokens = 0;
+  /// The most tokens one request of it held — a session's largest turn — as measured where it ran
+  /// (`ModelCall.PeakContextTokens`). 0: not measured.
+  public int PeakContextTokens = 0;
   /// What it cost, in US dollars, as measured where it ran. Null: priced here, from the price book in force `At`.
   public decimal? Cost;
   /// The key or account it ran on, by the app's id for it — never the key itself. The call is charged to `key:<Account>`
@@ -263,7 +321,7 @@ public Guid RecordOutsideModelCall(OutsideModelCall call) {
   if (model == "") { throw new ValidationException("Name the model the call was made on."); }
   if (model.Length > 200 || call.ProviderModel.Length > 200) { throw new ValidationException("A model's name is at most 200 characters."); }
   if (call.InputTokens < 0 || call.OutputTokens < 0 || call.CacheReadTokens < 0 || call.CacheWriteTokens < 0 || call.DurationMs < 0
-      || call.CacheWriteHourTokens < 0) {
+      || call.CacheWriteHourTokens < 0 || call.PeakContextTokens < 0) {
     throw new ValidationException("A call's counts are never below 0.");
   }
   if (call.CacheWriteHourTokens > call.CacheWriteTokens) {
@@ -303,7 +361,7 @@ public Guid RecordOutsideModelCall(OutsideModelCall call) {
     Requester = who, Scopes = lines, Purpose = call.Purpose, PriceRow = call.Cost == null ? price.Row : null,
     At = at, Account = account,
   }, ModelCallOutcome.Served, call.InputTokens, call.OutputTokens, call.CacheReadTokens, call.CacheWriteTokens, cost, call.DurationMs,
-    over == "" ? null : over, 0, 0, call.CacheWriteHourTokens);
+    over == "" ? null : over, 0, 0, call.CacheWriteHourTokens, false, call.PeakContextTokens);
   return id;
 }
 
@@ -319,11 +377,13 @@ public int ForgetModelCallsBefore(DateTime before) {
 }
 
 /// What the calls charged to one scope cost in all, in US dollars — `SpentOn("task:" + task.Id)`, `SpentOn("app:")`.
-/// Read from the meter, so it answers for scopes no budget covers; the reader needs `ReadsModelUsage`.
+/// Read from the meter, so it answers for scopes no budget covers; the reader needs `ReadsModelUsage`. Every attempt
+/// that cost something counts, as it counted against the budgets: a served one, and a stream that failed part-way at
+/// its estimate (`ModelCall.Estimated`). Every other attempt that was not served cost nothing.
 public decimal SpentOn(string scope) {
   var wanted = scope.IndexOf(":") < 0 ? scope + ":" : scope;
   decimal micros = 0;
-  foreach (var c in ModelCall.Where(c => c.Outcome == ModelCallOutcome.Served && c.Scopes.Contains(wanted)).ToList()) {
+  foreach (var c in ModelCall.Where(c => c.CostMicros > 0 && c.Scopes.Contains(wanted)).ToList()) {
     foreach (var line in c.Scopes.Split("\n")) { if (line == wanted) { micros = micros + c.CostMicros; } }
   }
   return micros / 1000000m;

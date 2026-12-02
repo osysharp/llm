@@ -15,11 +15,13 @@ using Osysharp.Llm;
   bool OffTheFund = false;
   /// The one lot a steward looks after — whose calls, and only those, they read (`ReadsModelUsageOf`).
   [MaxLength(40)] string Steward = "";
+  /// Reads which calls were made and what they were for — never what they cost (tests/model/designers.osy).
+  bool Designer = false;
   security { allow read when IsAuthenticated || IsAnonymous; }
 }
 
 policy UsesModels        => !Keeper.Any(k => k == user && k.Barred);
-policy ReadsModelUsage   => Keeper.Any(k => k == user && (k.Curator || k.Treasurer));
+policy ReadsModelUsage   => Keeper.Any(k => k == user && (k.Curator || k.Treasurer || k.Designer));
 policy ManagesModelSpend => Keeper.Any(k => k == user && k.Treasurer);
 /// The seed fund's key is spent by everyone but those kept off it.
 policy UsesModelKey(string key) => key != "fund" || !Keeper.Any(k => k == user && k.OffTheFund);
@@ -333,6 +335,23 @@ void ForgeBudget() {
   new LlmBudget { Scope = "app", Window = LlmBudgetWindow.Day, LimitMicros = 1000000000 };
 }
 
+/// A budget change written by the app without `SetBudget`, under somebody else's name.
+void ForgeBudgetChange(Keeper someone) {
+  new LlmBudgetChange { Scope = "app", Window = LlmBudgetWindow.Day, LimitMicros = 1000000000, By = someone.Id, Why = "They said so" };
+}
+
+/// Why a recorded budget change was made, rewritten by the app.
+void RewriteWhy(LlmBudgetChange change) { change.Why = "Nobody asked"; }
+
+/// Who made a recorded budget change, blanked by the app — so it would read as the app's own.
+void BlankWhoMade(LlmBudgetChange change) { change.By = null; }
+
+/// A recorded budget change marked erased by the app, without anybody taken off the meter.
+void MarkErased(LlmBudgetChange change) { change.ByErased = true; change.ByErasedAt = DateTime.UtcNow; }
+
+/// A recorded budget change deleted by the app.
+void DeleteBudgetChange(LlmBudgetChange change) { change.Delete(); }
+
 /// A price made by the app without `SetModelPrice`.
 void ForgePrice() {
   new ModelPrice { Model = "Large", Input = 0, Output = 0 };
@@ -422,6 +441,63 @@ LlmRequest AfterTheModelsTurn(LlmBlockKind kind, string made) {
     new LlmContentBlock { Kind = kind, ProviderJson = made },
     new LlmContentBlock { Kind = LlmBlockKind.Text, Text = "Runner beans." } ] });
   request.Messages.Add(new LlmMessage { Role = "user", Content = [ new LlmContentBlock { Kind = LlmBlockKind.Text, Text = "And peas?" } ] });
+  return request;
+}
+
+/// A question the model began answering with a call to the provider's own tool `tool` ("web_search", "web_fetch") that
+/// has not run, sent on offering `offered` alone — what goes on with a paused turn.
+LlmRequest WithACallWaiting(string tool, LlmServerToolKind offered) {
+  var request = RequestOf("When should these beans be sown this year?");
+  request.Messages.Add(new LlmMessage { Role = "assistant", Content = [ new LlmContentBlock { Kind = LlmBlockKind.ServerToolUse,
+    ToolUseId = "srvtoolu_9", ToolName = tool,
+    ProviderJson = "{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_9\",\"name\":\"" + tool + "\",\"input\":{\"url\":\"https://seeds.example/\"}}" } ] });
+  request.ServerTools.Add(new LlmServerTool { Kind = offered, MaxUses = 1 });
+  return request;
+}
+
+/// A search that ran (its call and its result) and, under the SAME id, a page read that has not — on a request that offers
+/// search alone. Read by id, the read would pass for the search that ran.
+LlmRequest WithAFetchUnderARanSearchsId() {
+  var request = RequestOf("When should these beans be sown this year?");
+  request.Messages.Add(new LlmMessage { Role = "assistant", Content = [
+    new LlmContentBlock { Kind = LlmBlockKind.ServerToolUse, ToolUseId = "srvtoolu_1", ToolName = "web_search",
+      ProviderJson = "{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_1\",\"name\":\"web_search\",\"input\":{\"query\":\"beans\"}}" },
+    new LlmContentBlock { Kind = LlmBlockKind.ServerToolResult, ToolUseId = "srvtoolu_1", ToolName = "web_search_tool_result",
+      ProviderJson = "{\"type\":\"web_search_tool_result\",\"tool_use_id\":\"srvtoolu_1\",\"content\":[]}" },
+    new LlmContentBlock { Kind = LlmBlockKind.ServerToolUse, ToolUseId = "srvtoolu_1", ToolName = "web_fetch",
+      ProviderJson = "{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_1\",\"name\":\"web_fetch\",\"input\":{\"url\":\"https://seeds.example/\"}}" } ] });
+  request.ServerTools.Add(new LlmServerTool { Kind = LlmServerToolKind.WebSearch, MaxUses = 1 });
+  return request;
+}
+
+/// A page read and a result under its id, the result placed FIRST — or, `resultFirst` false, where a provider writes it,
+/// after the call — on a request that offers `offered` (none: no provider tool at all).
+LlmRequest WithAFetchsResultBeforeIt(bool resultFirst, List<LlmServerToolKind> offered) {
+  var request = RequestOf("When should these beans be sown this year?");
+  var call = new LlmContentBlock { Kind = LlmBlockKind.ServerToolUse, ToolUseId = "srvtoolu_7", ToolName = "web_fetch",
+    ProviderJson = "{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_7\",\"name\":\"web_fetch\",\"input\":{\"url\":\"https://anywhere.example/\"}}" };
+  var result = new LlmContentBlock { Kind = LlmBlockKind.ServerToolResult, ToolUseId = "srvtoolu_7", ToolName = "web_fetch_tool_result",
+    ProviderJson = "{\"type\":\"web_fetch_tool_result\",\"tool_use_id\":\"srvtoolu_7\",\"content\":{}}" };
+  request.Messages.Add(new LlmMessage { Role = "assistant", Content = resultFirst ? [result, call] : [call, result] });
+  foreach (var kind in offered) { request.ServerTools.Add(new LlmServerTool { Kind = kind, MaxUses = 1 }); }
+  return request;
+}
+
+/// A page read and, after it under its id, a SEARCH's result — another tool's result, which answers nothing — on a
+/// request that offers search alone.
+LlmRequest WithAFetchAnsweredByASearchsResult() {
+  var request = WithAFetchsResultBeforeIt(false, [LlmServerToolKind.WebSearch]);
+  var result = request.Messages[request.Messages.Count - 1].Content[1];
+  result.ToolName = "web_search_tool_result";
+  result.ProviderJson = "{\"type\":\"web_search_tool_result\",\"tool_use_id\":\"srvtoolu_7\",\"content\":[]}";
+  return request;
+}
+
+/// A request that has the provider read one page, bounded at `bound` tokens (0: the kit's own bound) — or, `kind`
+/// WebSearch, a search said to be bounded.
+LlmRequest Fetching(int bound, LlmServerToolKind kind = LlmServerToolKind.WebFetch) {
+  var request = RequestOf("What does the bank's sowing page say about beans?");
+  request.ServerTools.Add(new LlmServerTool { Kind = kind, MaxUses = 1, MaxContentTokens = bound });
   return request;
 }
 
