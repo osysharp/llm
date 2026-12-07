@@ -108,6 +108,12 @@ public entity ModelCall {
     // `a_call_is_read_by_whoever_reads_what_it_is_charged_to_and_nobody_else`.
     allow read when IsAuthenticated where ReadsModelUsageOf(Scopes);
     allow create when UsesModels;
+    // SECURITY-INVARIANT(llm-spend-is-written-only-by-the-call-path): a meter row is made only by `RecordModelCall`
+    // (internal, committed alone) and its members are immutable; budgets, what they have counted and prices are
+    // written only by the kit's own functions too. A grant or an `except via` widened here lets app code, a page or
+    // another package make or alter what a call cost. Guarded by tests/calls.test.osy
+    // `a_meter_row_is_written_only_by_the_call_path_and_never_changed` and tests/budgets.test.osy
+    // `what_a_budget_has_counted_is_changed_only_by_the_call_path`, `a_budget_reserves_atomically_under_parallel_calls`.
     deny create except via RecordModelCall;
     // SECURITY-INVARIANT(a-meter-row-changes-only-by-losing-who-it-was-for): every other member is immutable, and
     // these two are written only by `ForgetModelCallRequester`, which takes a person OFF a row and can put nobody on
