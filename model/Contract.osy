@@ -238,6 +238,14 @@ public enum LlmEffort {
   Max,
 }
 
+/// How the model's thinking comes back (`LlmRequest.ThinkingShown`).
+public enum LlmThinkingShown {
+  /// A summary of it, in words the caller can read as they are written (`LlmStreamEventKind.ThinkingDelta`).
+  Summarized,
+  /// None of its words: the thinking blocks carry only what goes back to the provider.
+  Omitted,
+}
+
 /// One call to a model.
 public class LlmRequest {
   /// The model to serve with — the provider's own id. ⛔ ALREADY DECIDED when a provider sees it: the app's router
@@ -281,6 +289,12 @@ public class LlmRequest {
   /// model decides how much to think, up to this effort, and its thinking comes back as `Thinking` blocks to be sent back
   /// unchanged. Null: the provider's default. Kept on the meter row (`ModelCall.Effort`).
   public LlmEffort? Effort;
+
+  /// ⭐ HOW ITS THINKING COMES BACK (`LlmThinkingShown`). Set, a provider whose model thinks turns its adaptive thinking on
+  /// and asks for the thinking shown so: `Summarized`, and a stream sends the summary's words as they are written
+  /// (`ThinkingDelta`) — progress a person can watch during a long think. Null: the provider's default, and a stream sends
+  /// no `ThinkingDelta`. Either way the whole block still comes as `Thinking`, to be sent back unchanged.
+  public LlmThinkingShown? ThinkingShown;
 
   /// ⛔ SET BY `Osysharp.Llm`, NOT BY THE APP: how many times a provider may continue a turn it paused (`pause_turn`),
   /// and the tokens the call holds room for. A provider is handed the kit's own checked copy of the request, with these
@@ -346,6 +360,10 @@ public enum LlmStreamEventKind {
   ProviderBlock,
   /// A source the text being written cites. Uses `CitationJson`, the provider's own JSON of it.
   Citation,
+  /// ⭐ MORE OF THE MODEL'S THINKING, as it is written: the summary's words, sent only when the request asked for its
+  /// thinking shown as `Summarized` (`LlmRequest.ThinkingShown`). Uses `Delta`. For reading only — what goes back is the
+  /// whole block, which still comes as a `ProviderBlock` once it is complete.
+  ThinkingDelta,
 }
 
 /// One event of a streamed answer.

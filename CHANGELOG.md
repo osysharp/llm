@@ -1,5 +1,13 @@
 # Osysharp.Llm — changes
 
+## 4.8.0
+- `LlmRequest.ThinkingShown` (`LlmThinkingShown.Summarized` or `Omitted`): how the model's thinking comes back. Set, a
+  provider whose model thinks turns its adaptive thinking on and asks for the thinking shown so. Null, as before: the
+  provider's default.
+- `LlmStreamEventKind.ThinkingDelta`: the summary's words as they are written (`Delta`), sent only for a request that
+  asked for `Summarized` — so a long think shows progress instead of falling silent. The whole thinking block still comes
+  as a `ProviderBlock` at its end and is what goes back. A request that asks for nothing streams exactly as before.
+
 ## 4.5.0
 - `Llm.ReserveFor(promptTokens, answerTokens, model, key = null)`: what a call of that size would hold, with no request
   built — for a settings page that shows a model's or an answer length's reserve. The most a call of that size holds: the
