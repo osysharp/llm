@@ -448,6 +448,16 @@ public interface ILlmClient {
   /// provider that runs none of them.
   List<LlmServerToolKind> ServerToolsOf(string model) { return []; }
 
+  /// ⭐ WHETHER THIS PROVIDER CAN SEND `model` THE PROVIDER'S OWN TOOLS `request` OFFERS EXACTLY AS WRITTEN — every kind, and
+  /// every list of domains (`LlmServerTool.AllowedDomains`, `BlockedDomains`) the organisation's floor has written onto it.
+  /// ⛔ IT SAYS WHAT A CALL DOES: a provider whose tool cannot hold a list as written (too many entries, a path, a model
+  /// whose search reaches past the list) answers false, and the call is passed over before anything is held or sent —
+  /// never sent with the list loosened. The default: every offered kind is one `ServerToolsOf(model)` lists.
+  bool SendsServerTools(string model, LlmRequest request) {
+    var runs = ServerToolsOf(model);
+    return request.ServerTools.All(t => runs.Contains(t.Kind));
+  }
+
   /// ⭐ `model`'s INPUT WINDOW as this provider knows it: the most tokens one request to it may hold. What
   /// `InputWindowOf(model)` answers when neither the price book nor the app's declaration says one. 0, the default: a
   /// provider that does not say.

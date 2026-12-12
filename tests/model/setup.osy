@@ -27,6 +27,9 @@ app.Llm = new LlmSetup {
     new LlmModel { Name = "Plain", Client = new ScriptedModel { Name = "Plain", Caching = new LlmCaching { Kind = LlmCacheKind.Never } },
                    Model = "scripted-plain", Price = new LlmPrice { Input = 10, Output = 50, CacheWrite = 12.5m, CacheWriteHour = 20 },
                    MaxOutputTokens = 1000 },
+    // A model whose provider runs web search but cannot send it held to a list of domains (`ScriptedModel.DomainLists`).
+    new LlmModel { Name = "Gated", Client = new ScriptedModel { Name = "Gated", DomainLists = false }, Model = "scripted-gated",
+                   Price = new LlmPrice { Input = 1, Output = 5 }, MaxOutputTokens = 1000 },
   ],
   Default = "Small",
   Router = new SeedBankRouter(),
@@ -36,5 +39,7 @@ app.Llm = new LlmSetup {
   Keys = [
     new LlmKey { Id = "fund", Client = new ScriptedModel { Name = "key:fund", Efforts = [LlmEffort.Low, LlmEffort.High], Thinking = true } },
     new LlmKey { Id = "members", Client = new ScriptedModel { Name = "key:members" }, Models = ["Small"], MaxConcurrent = 1 },
+    // A key whose client runs web search on every model and sends it held to no list of domains.
+    new LlmKey { Id = "open-web", Client = new ScriptedModel { Name = "key:open-web", DomainLists = false } },
   ],
 };

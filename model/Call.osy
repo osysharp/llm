@@ -521,8 +521,8 @@ class LlmWalk {
   /// Nothing is sent that a provider could cache: a model built to decide is sent the question, not a prompt. Held at
   /// `Input` whatever the provider declares.
   public bool SendsNoPrompt = false;
-  /// The candidates passed over for a provider tool the request offers and they do not run (`RunsTheServerTools`), one
-  /// line each — what the refusal names when no candidate served.
+  /// The candidates passed over for a provider tool the request offers and they do not run, or cannot send as written
+  /// (`RunsTheServerTools`), one line each — what the refusal names when no candidate served.
   public string LacksServerTools = "";
   /// The candidates passed over for a file the request carries and they do not read (`ReadsTheFiles`), one line each.
   public string LacksFiles = "";
@@ -825,7 +825,9 @@ bool ReadsTheFiles(LlmWalk walk, string name, LlmModel model, LlmKey? key, LlmRe
 /// ⛔ A MODEL IS SENT ONLY THE PROVIDER'S TOOLS IT RUNS: whether candidate `name` runs every kind the request offers
 /// (`LlmModel.ServerTools()` — on a keyed call, the key's client's answer for it). One that does not is passed over before
 /// anything is held or sent, as a model that does not chat is, and what it lacks is kept on the walk — what the refusal
-/// names when no candidate runs them (`NoneServed`). So what a model says it runs is what a call does.
+/// names when no candidate runs them (`NoneServed`). So what a model says it runs is what a call does. One that runs them
+/// but whose provider cannot send them as the floor wrote them (`LlmModel.SendsServerTools`, `LlmKey.SendsServerToolsOn`:
+/// a domain list its tool cannot hold) is passed over the same way.
 bool RunsTheServerTools(LlmWalk walk, string name, LlmModel model, LlmKey? key, LlmRequest request) {
   if (request.ServerTools.Count == 0) { return true; }
   var runs = key == null ? model.ServerTools() : key!.ServerToolsOf(model.ProviderModel());
@@ -833,8 +835,16 @@ bool RunsTheServerTools(LlmWalk walk, string name, LlmModel model, LlmKey? key, 
   foreach (var tool in request.ServerTools) {
     if (!runs.Contains(tool.Kind)) { lacks.Add(tool.Kind.ToString()); }
   }
-  if (lacks.Count == 0) { return true; }
   var line = name + " runs no " + string.Join(" or ", lacks);
+  if (lacks.Count == 0) {
+    // ⛔ …AND CAN SEND THEM AS WRITTEN. Asked of the copy the floor has written the organisation's domains onto
+    // (`RequireProviderWebToolsAllowed`), so the provider judges the list it would send: one that cannot hold it is passed
+    // over here, before anything is held or sent, never sent with the list loosened.
+    var sends = key == null ? model.SendsServerTools(request) : key!.SendsServerToolsOn(model.ProviderModel(), request);
+    if (sends) { return true; }
+    line = name + " cannot send " + string.Join(" or ", request.ServerTools.Select(t => t.Kind.ToString()))
+      + " as this call words it, held to its domains";
+  }
   walk.LacksServerTools = walk.LacksServerTools == "" ? line : walk.LacksServerTools + "; " + line;
   return false;
 }

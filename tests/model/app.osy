@@ -76,6 +76,7 @@ public class SeedBankRouter : ILlmRouter {
       // Two requests the bank's policy answers with a list of its own: a model with a cap, with the cheap one behind
       // it — and a name no setup declares, to show that a router cannot add a model.
       if (facts.RequestedModel == "Narrow") { order = ["Narrow", "Small"]; }
+      else if (facts.RequestedModel == "Gated") { order = ["Gated", "Small"]; }
       else if (facts.RequestedModel == "Liar") {
         // A router that writes the facts it is handed down below nothing (ORGPOL OP-FP2b): the kit's ceiling must
         // not read them back.
@@ -507,6 +508,20 @@ string StreamedSeasonOrRefusal(List<string> domains) {
   try {
     var words = "";
     await foreach (var e in Llm.Stream(SeasonRequest(domains), new LlmCall())) {
+      if (e.Kind == LlmStreamEventKind.TextDelta) { words = words + (e.Delta ?? ""); }
+    }
+    return words;
+  } catch (Exception e) { return e.Type + "|" + e.Message; }
+}
+
+/// The bank's web search made as `call` says (a model asked for, a key), plain or streamed: what came back, or the type
+/// and words of the refusal.
+[SuppressWarning("observability-catch-without-log")]
+string SeasonOnOrRefusal(LlmCall call, bool streamed) {
+  try {
+    if (!streamed) { return (await Llm.Complete(SeasonRequest([]), call)).Text(); }
+    var words = "";
+    await foreach (var e in Llm.Stream(SeasonRequest([]), call)) {
       if (e.Kind == LlmStreamEventKind.TextDelta) { words = words + (e.Delta ?? ""); }
     }
     return words;

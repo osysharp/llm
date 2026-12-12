@@ -1,5 +1,15 @@
 # Osysharp.Llm — changes
 
+## 4.9.0
+- `ILlmClient.SendsServerTools(model, request)`: whether a provider can send `model` the provider's own tools a request
+  offers exactly as written — each kind and each list of domains the organization's floor wrote onto it. A provider whose
+  tool cannot hold a list as written (too many entries, a path, a model whose search reaches past the list) answers
+  false, and the call is passed over before anything is held or sent, then refused `LlmRouteDenied` when no model is
+  left, naming what each lacked. The default answers as before: every offered kind is one `ServerToolsOf(model)` lists.
+- `LlmModel.SendsServerTools(request)` and `LlmKey.SendsServerToolsOn(providerModel, request)`: the same answer for a
+  model's own client and for a key's.
+- `ScriptedModel.DomainLists` (true unless said): `false` plays a provider whose web tools take no list of domains.
+
 ## 4.8.0
 - `LlmRequest.ThinkingShown` (`LlmThinkingShown.Summarized` or `Omitted`): how the model's thinking comes back. Set, a
   provider whose model thinks turns its adaptive thinking on and asks for the thinking shown so. Null, as before: the

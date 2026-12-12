@@ -53,6 +53,15 @@ public class ScriptedModel : ILlmClient, IDecisionModel {
   /// A script plays a provider that runs every one of its own tools, so a test of web search needs no real provider.
   public List<LlmServerToolKind> ServerToolsOf(string model) { return [LlmServerToolKind.WebSearch, LlmServerToolKind.WebFetch]; }
 
+  /// Whether the script plays its provider sending a web tool held to a list of domains (`ILlmClient.SendsServerTools`):
+  /// yes, until a test's setup says — `new ScriptedModel { Name = "Gated", DomainLists = false }` plays a provider whose
+  /// tools take no list, so a request carrying one is never sent to it.
+  public bool DomainLists = true;
+  public bool SendsServerTools(string model, LlmRequest request) {
+    if (DomainLists) { return true; }
+    return !request.ServerTools.Any(t => t.AllowedDomains.Count > 0 || t.BlockedDomains.Count > 0);
+  }
+
   /// The input window the script plays its provider declaring (`ILlmClient.InputWindowOf`). 0: it says none.
   public int Window = 0;
   public int InputWindowOf(string model) { return Window; }

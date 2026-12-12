@@ -124,6 +124,10 @@ public class LlmModel {
   /// model that only decides.
   public List<LlmServerToolKind> ServerTools() { return Client == null ? [] : Client!.ServerToolsOf(Model); }
 
+  /// Whether its provider can send it the provider's own tools `request` offers exactly as written — each kind and each
+  /// list of domains (`ILlmClient.SendsServerTools`). False for a model that only decides.
+  public bool SendsServerTools(LlmRequest request) { return Client != null && Client!.SendsServerTools(Model, request); }
+
   /// ⭐ THE FILES IT READS — `Image` (a picture), `Document` (a PDF) — as its provider declares them for `Model`
   /// (`ILlmClient.FilesOf`). Empty: none — a request carrying one is never sent to it. Empty too for a model that only
   /// decides.
@@ -160,6 +164,11 @@ public class LlmKey {
   public LlmCaching CachingOf(string providerModel) { return Client == null ? new LlmCaching() : Client!.CachingOf(providerModel); }
   /// The provider's own tools a call on this key runs on `providerModel` — its client's declaration (`ILlmClient.ServerToolsOf`).
   public List<LlmServerToolKind> ServerToolsOf(string providerModel) { return Client == null ? [] : Client!.ServerToolsOf(providerModel); }
+  /// Whether a call on this key can send `providerModel` the provider's own tools `request` offers exactly as written — its
+  /// client's answer (`ILlmClient.SendsServerTools`). False with no client.
+  public bool SendsServerToolsOn(string providerModel, LlmRequest request) {
+    return Client != null && Client!.SendsServerTools(providerModel, request);
+  }
   /// The files a call on this key hands `providerModel` to read — its client's declaration (`ILlmClient.FilesOf`).
   public List<LlmBlockKind> FilesOf(string providerModel) { return Client == null ? [] : Client!.FilesOf(providerModel); }
   /// The efforts a call on this key sends `providerModel` (`LlmRequest.Effort`), lowest first — its client's declaration

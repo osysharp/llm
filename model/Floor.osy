@@ -446,6 +446,14 @@ void RequireWaitingCallsOffered(LlmRequest request) {
 /// `ProviderCallsWaiting`) and `kits/anthropic/tests/anthropic.test.osy` `earlier_searches_go_back_unchanged_without_their_tool_and_a_waiting_one_keeps_it`,
 /// `a_provider_block_the_app_made_is_refused_before_anything_is_sent`,
 /// `changes_to_the_apps_request_between_rounds_never_reach_the_provider`.
+/// The list this writes is the one a provider sends or none: each candidate's client is asked, on this copy, whether it
+/// can send the tools exactly as written (`ILlmClient.SendsServerTools`, through `RunsTheServerTools`) and is passed over
+/// before anything is held or sent when it cannot — never sent with a list it would loosen (too many entries, a path, a
+/// model whose search reaches past the list). Guarded by tests/policy.test.osy
+/// `a_model_that_cannot_send_a_web_tool_as_written_is_passed_over_and_never_sent_it` and
+/// `kits/openai/tests/websearch.test.osy` `under_a_domain_list_a_reasoning_model_is_passed_over_and_never_sent_the_search`,
+/// `the_orgs_domain_list_goes_out_as_allowed_domains_narrowed_never_widened`,
+/// `a_web_search_call_the_app_made_is_refused_before_anything_is_sent`.
 internal void RequireProviderWebToolsAllowed(LlmRequest request) {
   // A call the model began and that has not run is run by the provider when this request reaches it: offering it.
   var waiting = ProviderCallsWaiting(request.Messages).Count;

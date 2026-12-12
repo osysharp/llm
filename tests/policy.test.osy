@@ -380,6 +380,46 @@ void the_orgs_domain_list_narrows_what_a_web_tool_may_reach_and_never_widens() {
   Assert.Contains("almanac.example/frost", sent);
 }
 
+/// ⭐ PLATFORM-1293. A provider that runs web search but cannot send it held to a list of domains (`SendsServerTools`) is
+/// passed over once the organisation's list is written onto the call, and the next model serves; with no other model —
+/// a key whose client is that provider for every model — the call is refused, plain and streamed, naming what each
+/// lacked, and nothing is sent or metered. With no list the same model serves.
+[Test(Bank)]
+[runas(Ines)]
+void a_model_that_cannot_send_a_web_tool_as_written_is_passed_over_and_never_sent_it() {
+  ScriptedAnswer.Stub((model, request) => {
+    new Heard { What = "served", About = model + " " + string.Join(" ", request.ServerTools[0].AllowedDomains) };
+    return Scripted.Text("Sow in early May.", 100, 20);
+  });
+  var gated = App.Setting<LlmSetup>().Models.First(m => m.Name == "Gated");
+  var openWeb = App.Setting<LlmSetup>().Keys.First(k => k.Id == "open-web");
+  var listed = SeasonRequest(["seeds.example"]);
+  Assert.True(gated.ServerTools().Contains(LlmServerToolKind.WebSearch));
+  Assert.True(gated.SendsServerTools(SeasonRequest([])));
+  Assert.False(gated.SendsServerTools(listed));
+  Assert.False(openWeb.SendsServerToolsOn("scripted-small", listed));
+
+  // No list: the model asked for serves the search.
+  Assert.Equal("Sow in early May.", SeasonOnOrRefusal(new LlmCall { Model = "Gated" }, false));
+  Assert.Equal(1, Heard.Count(h => h.About == "Gated "));
+
+  // Under the organisation's list it is passed over, and the small model serves it with the list.
+  ProviderWebDomainsInForce.Stub(() => "seeds.example");
+  Assert.Equal("Sow in early May.", SeasonOnOrRefusal(new LlmCall { Model = "Gated" }, false));
+  Assert.Equal("Sow in early May.", SeasonOnOrRefusal(new LlmCall { Model = "Gated" }, true));
+  Assert.Equal(2, Heard.Count(h => h.About == "Small seeds.example"));
+  Assert.Equal(1, Heard.Count(h => h.About.StartsWith("Gated")));
+  var served = ModelCall.Count();
+
+  // None left: refused, naming what each lacked, and nothing sent or metered.
+  var refusal = "Osysharp.Llm.LlmRouteDenied|No model this call may go to runs the provider's own tools it offers (Small cannot "
+    + "send WebSearch as this call words it, held to its domains; Large cannot send WebSearch as this call words it, held to its domains).";
+  Assert.StartsWith(refusal, SeasonOnOrRefusal(new LlmCall { Key = "open-web" }, false));
+  Assert.StartsWith(refusal, SeasonOnOrRefusal(new LlmCall { Key = "open-web" }, true));
+  Assert.Equal(3, Heard.Count(h => h.What == "served"));
+  Assert.Equal(served, ModelCall.Count());
+}
+
 /// Under the organisation's list, the bank's blocked domains only take away from it; a blocked domain inside one the list
 /// keeps cannot be said beside it, and blocking all of it leaves nothing to send. An entry that is not a domain is
 /// refused — the bank's own, or the organisation's (which then allows nothing, never everything).
