@@ -1,0 +1,4 @@
+namespace Osysharp.Llm;
+
+/// Who sets prices and budgets. Nobody, until the app says: `policy ManagesModelSpend => IsAdmin;`.
+virtual policy ManagesModelSpend => false;

@@ -1,0 +1,6 @@
+namespace Osysharp.Llm;
+
+// Budgets — hard limits on what model calls may spend, reserved before a call leaves.
+
+/// The period a budget's limit is for. `Total` never starts over.
+public enum LlmBudgetWindow { Day, Month, Total }

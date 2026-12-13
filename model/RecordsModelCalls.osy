@@ -1,0 +1,6 @@
+namespace Osysharp.Llm;
+
+/// Who records on the meter a model call made somewhere else (`OutsideModelCall.Record`) — what a call cost is put on
+/// the scopes they name. Whoever manages model spend, until the app says: `policy RecordsModelCalls => ManagesModelSpend
+/// || IsBuildHost;`. The app's own code, with nobody signed in, records without it.
+virtual policy RecordsModelCalls => ManagesModelSpend;

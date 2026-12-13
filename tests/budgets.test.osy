@@ -11,8 +11,8 @@ using SeedBank;
 
 [Test(Bank)]
 void a_call_that_does_not_fit_its_budget_is_refused_before_anything_is_sent() {
-  ScriptedAnswer.Stub((model, request) => { new Heard { What = "asked", About = model }; return Scripted.Text("A line.", 1000, 200); });
-  runas (Tove) { SetBudget("app", "", LlmBudgetWindow.Day, 0.01m); UnitOfWork.Commit(); }      // a cent a day
+  ScriptedModel.AnswerFor.Stub((model, request) => { new Heard { What = "asked", About = model }; return Scripted.Text("A line.", 1000, 200); });
+  runas (Tove) { LlmBudget.Set("app", "", LlmBudgetWindow.Day, 0.01m); UnitOfWork.Commit(); }      // a cent a day
 
   runas (Ines) {
     Summarise("beans");       // reserves 5012 of 10000, costs 2000
@@ -36,7 +36,7 @@ void a_call_that_does_not_fit_its_budget_is_refused_before_anything_is_sent() {
     Assert.Equal(6000, spend.SpentMicros);
     Assert.Equal(3, spend.Calls);
     Assert.Equal(1, spend.Refused);
-    Assert.Equal(0.006m, SpentIn("app", "", LlmBudgetWindow.Day));
+    Assert.Equal(0.006m, LlmSpend.SpentIn("app", "", LlmBudgetWindow.Day));
     // Nothing is left held once every call has reported back.
     Assert.Equal(0, LlmHold.Count());
   }
@@ -46,11 +46,11 @@ void a_call_that_does_not_fit_its_budget_is_refused_before_anything_is_sent() {
 
 [Test(Bank)]
 void a_call_whose_provider_failed_gives_its_room_back() {
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     if (Heard.Count(h => h.What == "fail") > 0) { throw new ExternalServiceException(model + " is down"); }
     return Scripted.Text("A line.", 1000, 200);
   });
-  runas (Tove) { SetBudget("app", "", LlmBudgetWindow.Day, 0.2m); UnitOfWork.Commit(); }
+  runas (Tove) { LlmBudget.Set("app", "", LlmBudgetWindow.Day, 0.2m); UnitOfWork.Commit(); }
   runas (Ines) {
     new Heard { What = "fail" };
     UnitOfWork.Commit();
@@ -65,17 +65,17 @@ void a_call_whose_provider_failed_gives_its_room_back() {
 /// the provider was asked and counted what it sent: it is settled at the kit's estimate, never at 0. The prompt as the kit
 /// counted it for the reservation, at the rate it was reserved at ($2 a million: the dearest write a provider that
 /// declares no cache may make), and the answer streamed so far, four characters to a token ($5 a million). The meter row
-/// says it is an estimate, and the budget and `SpentOn` count it.
+/// says it is an estimate, and the budget and `ModelCall.SpentOn` count it.
 [Test(Bank)]
 void a_stream_that_breaks_is_settled_at_an_estimate_never_at_nothing() {
   var text = "";
   while (text.Length < 400) { text = text + "Dry beans keep for years. "; }
   text = text.Substring(0, 400);
-  ScriptedAnswer.Stub((model, request) => Scripted.Text(text, 1000, 200));
-  ScriptedStreamEnding.Stub(model => ScriptedEnding.Broken);
-  runas (Tove) { SetBudget("app", "", LlmBudgetWindow.Day, 1m); UnitOfWork.Commit(); }
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text(text, 1000, 200));
+  ScriptedModel.StreamEnding.Stub(model => ScriptedEnding.Broken);
+  runas (Tove) { LlmBudget.Set("app", "", LlmBudgetWindow.Day, 1m); UnitOfWork.Commit(); }
   runas (Ines) {
-    var prompt = EstimateTokens(RequestOf("beans"));
+    var prompt = LlmRequest.EstimateTokens(LlmRequest.FromPrompt("beans"));
     long expected = prompt * 2 + 100 * 5;
     Assert.StartsWith("ExternalServiceException|", RecitalOrRefusal("beans"));
     var broken = ModelCall.Single();
@@ -85,11 +85,11 @@ void a_stream_that_breaks_is_settled_at_an_estimate_never_at_nothing() {
     Assert.Equal(100, broken.OutputTokens);
     Assert.Equal(expected, broken.CostMicros);
     Assert.Equal(expected, LlmSpend.Single().SpentMicros);
-    Assert.Equal(expected / 1000000m, SpentOn("app:"));
+    Assert.Equal(expected / 1000000m, ModelCall.SpentOn("app:"));
     Assert.Equal(0, LlmHold.Count());
 
     // The same answer, and the connection drops before the closing event: served, at the same estimate.
-    ScriptedStreamEnding.Stub(model => ScriptedEnding.Unclosed);
+    ScriptedModel.StreamEnding.Stub(model => ScriptedEnding.Unclosed);
     Assert.Equal(text, RecitalOrRefusal("beans"));
     var unclosed = ModelCall.Single(c => c.Outcome == ModelCallOutcome.Served);
     Assert.True(unclosed.Estimated);
@@ -102,8 +102,8 @@ void a_stream_that_breaks_is_settled_at_an_estimate_never_at_nothing() {
     Assert.True(ModelCall.All(c => c.CostMicros > 0 && c.CostMicros < c.ReservedMicros));
     var longer = "";
     while (longer.Length < 8000) { longer = longer + text; }
-    ScriptedAnswer.Stub((model, request) => Scripted.Text(longer, 1000, 200));
-    ScriptedStreamEnding.Stub(model => ScriptedEnding.Broken);
+    ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text(longer, 1000, 200));
+    ScriptedModel.StreamEnding.Stub(model => ScriptedEnding.Broken);
     RecitalOrRefusal("beans");
     var capped = ModelCall.Single(c => c.OutputTokens == 2000);
     Assert.True(capped.Estimated);
@@ -118,10 +118,10 @@ void a_stream_that_breaks_is_settled_at_an_estimate_never_at_nothing() {
 [Test(Bank)]
 void every_budget_change_says_who_made_it_and_why() {
   runas (Tove) {
-    SetBudget("lot", "A1", LlmBudgetWindow.Month, 2m, why: "The spring sowing");
-    SetBudget("lot", "A1", LlmBudgetWindow.Month, 5m, LlmOnLimit.StepDown, 0.5m, "  More germination tests  ");
-    Assert.True(RemoveBudget("lot", "A1", LlmBudgetWindow.Month, "The lot was sown"));
-    SetBudget("app", "", LlmBudgetWindow.Day, 1m);
+    LlmBudget.Set("lot", "A1", LlmBudgetWindow.Month, 2m, why: "The spring sowing");
+    LlmBudget.Set("lot", "A1", LlmBudgetWindow.Month, 5m, LlmOnLimit.StepDown, 0.5m, "  More germination tests  ");
+    Assert.True(LlmBudget.Withdraw("lot", "A1", LlmBudgetWindow.Month, "The lot was sown"));
+    LlmBudget.Set("app", "", LlmBudgetWindow.Day, 1m);
     UnitOfWork.Commit();
   }
   var tove = Keeper.Single(k => k.Name == "Tove");
@@ -158,7 +158,7 @@ void every_budget_change_says_who_made_it_and_why() {
     Assert.Equal(4, LlmBudgetChange.Count());
     Assert.True(LlmBudgetChange.All(c => c.By == tove.Id && !c.ByErased && c.ByErasedAt == null));
 
-    ForgetModelCallRequester(tove.Id);
+    ModelCall.ForgetRequester(tove.Id);
     UnitOfWork.Commit();
     Assert.Equal(4, LlmBudgetChange.Count());
     Assert.True(LlmBudgetChange.All(c => c.By == null));
@@ -170,10 +170,10 @@ void every_budget_change_says_who_made_it_and_why() {
 
 [Test(Bank)]
 void a_new_day_is_a_new_allowance_and_a_total_never_starts_over() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("A line.", 0, 1000));      // 5000 each
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("A line.", 0, 1000));      // 5000 each
   runas (Tove) {
-    SetBudget("app", "", LlmBudgetWindow.Day, 0.006m);
-    SetBudget("app", "", LlmBudgetWindow.Total, 0.016m);
+    LlmBudget.Set("app", "", LlmBudgetWindow.Day, 0.006m);
+    LlmBudget.Set("app", "", LlmBudgetWindow.Total, 0.016m);
     UnitOfWork.Commit();
   }
   runas (Ines) {
@@ -203,8 +203,8 @@ void a_new_day_is_a_new_allowance_and_a_total_never_starts_over() {
 
 [Test(Bank)]
 void a_budget_for_every_person_gives_each_their_own_allowance() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
-  runas (Tove) { SetBudget("requester", "", LlmBudgetWindow.Day, 0.006m); UnitOfWork.Commit(); }
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
+  runas (Tove) { LlmBudget.Set("requester", "", LlmBudgetWindow.Day, 0.006m); UnitOfWork.Commit(); }
   runas (Ines) {
     Summarise("beans");
     var refused = Assert.Throws<LlmBudgetExceeded>(() => Summarise("beans"));
@@ -214,17 +214,17 @@ void a_budget_for_every_person_gives_each_their_own_allowance() {
   // Ines has spent hers; Omar has not touched his.
   runas (Omar) { Summarise("beans"); }
   runas (Ines) {
-    Assert.Equal(0.002m, SpentIn("requester", Ines.Id.ToString(), LlmBudgetWindow.Day));
-    Assert.Equal(0.002m, SpentIn("requester", Omar.Id.ToString(), LlmBudgetWindow.Day));
+    Assert.Equal(0.002m, LlmSpend.SpentIn("requester", Ines.Id.ToString(), LlmBudgetWindow.Day));
+    Assert.Equal(0.002m, LlmSpend.SpentIn("requester", Omar.Id.ToString(), LlmBudgetWindow.Day));
   }
 }
 
 [Test(Bank)]
 void a_budget_naming_one_person_overrides_the_one_for_everybody() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
   runas (Tove) {
-    SetBudget("requester", "", LlmBudgetWindow.Day, 1m);
-    SetBudget("requester", Omar.Id.ToString(), LlmBudgetWindow.Day, 0m);
+    LlmBudget.Set("requester", "", LlmBudgetWindow.Day, 1m);
+    LlmBudget.Set("requester", Omar.Id.ToString(), LlmBudgetWindow.Day, 0m);
     UnitOfWork.Commit();
   }
   runas (Omar) { Assert.Throws<LlmBudgetExceeded>(() => Summarise("beans")); }
@@ -233,8 +233,8 @@ void a_budget_naming_one_person_overrides_the_one_for_everybody() {
 
 [Test(Bank)]
 void a_scope_the_caller_names_has_a_budget_of_its_own() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
-  runas (Tove) { SetBudget("lot", "A1", LlmBudgetWindow.Total, 0.006m); UnitOfWork.Commit(); }
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
+  runas (Tove) { LlmBudget.Set("lot", "A1", LlmBudgetWindow.Total, 0.006m); UnitOfWork.Commit(); }
   runas (Ines) {
     SummariseFor("A1", "beans");
     var refused = Assert.Throws<LlmBudgetExceeded>(() => SummariseFor("A1", "beans"));
@@ -251,9 +251,9 @@ void a_scope_the_caller_names_has_a_budget_of_its_own() {
 
 [Test(Bank)]
 void at_a_budgets_limit_a_call_stops_unless_it_is_told_to_step_down() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("from " + model, 100, 100));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("from " + model, 100, 100));
   // Three cents for the viability study. Reasoning goes to the large model first, which may cost five.
-  runas (Tove) { SetBudget("study", "viability", LlmBudgetWindow.Total, 0.03m); UnitOfWork.Commit(); }
+  runas (Tove) { LlmBudget.Set("study", "viability", LlmBudgetWindow.Total, 0.03m); UnitOfWork.Commit(); }
   runas (Ines) {
     var refused = Assert.Throws<LlmBudgetExceeded>(() => Reason("Is a ten-year-old bean still viable?", false));
     Assert.Equal("study", refused.Scope);
@@ -264,8 +264,8 @@ void at_a_budgets_limit_a_call_stops_unless_it_is_told_to_step_down() {
 
 [Test(Bank)]
 void a_spent_budget_steps_down_when_the_call_says_so() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("from " + model, 100, 100));
-  runas (Tove) { SetBudget("study", "viability", LlmBudgetWindow.Total, 0.03m); UnitOfWork.Commit(); }
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("from " + model, 100, 100));
+  runas (Tove) { LlmBudget.Set("study", "viability", LlmBudgetWindow.Total, 0.03m); UnitOfWork.Commit(); }
   runas (Ines) {
     var result = Reason("Is a ten-year-old bean still viable?", true);
     // The large model did not fit what is left; the router was asked again with that as the ceiling, and the small one served.
@@ -286,15 +286,15 @@ void a_spent_budget_steps_down_when_the_call_says_so() {
 
 [Test(Bank)]
 void a_budget_may_itself_say_to_step_down() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("from " + model, 100, 100));
-  runas (Tove) { SetBudget("study", "viability", LlmBudgetWindow.Total, 0.03m, LlmOnLimit.StepDown); UnitOfWork.Commit(); }
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("from " + model, 100, 100));
+  runas (Tove) { LlmBudget.Set("study", "viability", LlmBudgetWindow.Total, 0.03m, LlmOnLimit.StepDown); UnitOfWork.Commit(); }
   runas (Ines) { Assert.Equal("Small", Reason("Is a ten-year-old bean still viable?", false).Model); }
 }
 
 [Test(Bank)]
 void stepping_down_stops_when_nothing_cheaper_fits_either() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("from " + model, 100, 100));
-  runas (Tove) { SetBudget("study", "viability", LlmBudgetWindow.Total, 0.001m); UnitOfWork.Commit(); }
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("from " + model, 100, 100));
+  runas (Tove) { LlmBudget.Set("study", "viability", LlmBudgetWindow.Total, 0.001m); UnitOfWork.Commit(); }
   runas (Ines) {
     Assert.Throws<LlmBudgetExceeded>(() => Reason("Is a ten-year-old bean still viable?", true));
     Assert.Equal(0, ModelCall.Count(c => c.Outcome == ModelCallOutcome.Served));
@@ -304,11 +304,11 @@ void stepping_down_stops_when_nothing_cheaper_fits_either() {
 [Test(Bank)]
 [runas(Ines)]
 void a_call_may_carry_a_ceiling_of_its_own() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("from " + model, 100, 100));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("from " + model, 100, 100));
   // Six thousandths of a dollar: the small model's worst case fits, the large one's does not.
-  var fits = await Llm.Complete(RequestOf("beans"), new LlmCall { Kind = LlmTaskKind.Reason, MaxCostMicros = 6000 });
+  var fits = await Llm.Complete(LlmRequest.FromPrompt("beans"), new LlmCall { Kind = LlmTaskKind.Reason, MaxCostMicros = 6000 });
   Assert.Equal("Small", fits.Model);
-  Assert.Throws<LlmRouteDenied>(() => await Llm.Complete(RequestOf("beans"), new LlmCall { MaxCostMicros = 100 }));
+  Assert.Throws<LlmRouteDenied>(() => await Llm.Complete(LlmRequest.FromPrompt("beans"), new LlmCall { MaxCostMicros = 100 }));
 }
 
 // ── at once ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -318,8 +318,8 @@ void a_budget_reserves_atomically_under_parallel_calls() {
   // Twelve calls, four at a time, against two cents. Each reserves 5012 and — the script says — costs 5000; the hashing
   // keeps each call in flight long enough for the others to arrive, so four race for three places. Three fit (15036 held); a fourth never does, in any
   // order: 15000 spent + 5012 is still more than 20000.
-  ScriptedAnswer.Stub((model, request) => { Security.HashPassword("a model that takes its time"); return Scripted.Text("A line.", 0, 1000); });
-  runas (Tove) { SetBudget("app", "", LlmBudgetWindow.Day, 0.02m); UnitOfWork.Commit(); }
+  ScriptedModel.AnswerFor.Stub((model, request) => { Security.HashPassword("a model that takes its time"); return Scripted.Text("A line.", 0, 1000); });
+  runas (Tove) { LlmBudget.Set("app", "", LlmBudgetWindow.Day, 0.02m); UnitOfWork.Commit(); }
   runas (Ines) {
     SummariseAllThatFit(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"]);
     Assert.Equal(3, ModelCall.Count(c => c.Outcome == ModelCallOutcome.Served));
@@ -334,7 +334,7 @@ void a_budget_reserves_atomically_under_parallel_calls() {
 [Test(Bank)]
 void a_model_serves_only_as_many_calls_at_once_as_it_allows() {
   // Eight calls, four at a time, to the model that takes two at a time; the router puts the small one behind it.
-  ScriptedAnswer.Stub((model, request) => { Security.HashPassword("a model that takes its time"); return Scripted.Text("from " + model); });
+  ScriptedModel.AnswerFor.Stub((model, request) => { Security.HashPassword("a model that takes its time"); return Scripted.Text("from " + model); });
   runas (Ines) {
     SummariseAllNarrowly(["a", "b", "c", "d", "e", "f", "g", "h"]);
     // Every call was served — by the narrow model while it had a place, by the small one when it had none.
@@ -351,7 +351,7 @@ void a_model_serves_only_as_many_calls_at_once_as_it_allows() {
 [runas(Ines)]
 void a_limit_a_call_carries_is_reserved_against_before_the_call_leaves() {
   // No budget is set anywhere: the limit is the code's own, a cent for lot A1 in all.
-  ScriptedAnswer.Stub((model, request) => { new Heard { What = "asked", About = model }; return Scripted.Text("A line.", 1000, 200); });
+  ScriptedModel.AnswerFor.Stub((model, request) => { new Heard { What = "asked", About = model }; return Scripted.Text("A line.", 1000, 200); });
   SummariseWithin("A1", 10000, "beans");       // reserves 5012 of 10000, costs 2000
   SummariseWithin("A1", 10000, "beans");       // 2000 + 5012 fits; 4000 spent
   SummariseWithin("A1", 10000, "beans");       // 4000 + 5012 fits; 6000 spent
@@ -366,36 +366,36 @@ void a_limit_a_call_carries_is_reserved_against_before_the_call_leaves() {
   // The provider heard three calls; the fourth is on the meter as refused; the lot's count is three calls.
   Assert.Equal(3, Heard.Count(h => h.What == "asked"));
   Assert.Equal(ModelCallOutcome.OverBudget, ModelCall.OrderByDescending(c => c.At).First().Outcome);
-  Assert.Equal(0.006m, SpentAgainst("lot:A1"));
+  Assert.Equal(0.006m, LlmAllowance.SpentAgainst("lot:A1"));
   Assert.Equal(0, LlmHold.Count());
   // The scope is one the calls were charged to, like any they named.
-  Assert.Equal(0.006m, SpentOn("lot:A1"));
+  Assert.Equal(0.006m, ModelCall.SpentOn("lot:A1"));
 }
 
 [Test(Bank)]
 [runas(Ines)]
 void a_limit_binds_only_the_calls_that_carry_it() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
   // Somebody's code holds its own calls for the whole app to nothing…
-  Assert.Throws<LlmBudgetExceeded>(() => await Llm.Complete(RequestOf("Summarise: beans"),
+  Assert.Throws<LlmBudgetExceeded>(() => await Llm.Complete(LlmRequest.FromPrompt("Summarise: beans"),
     new LlmCall { Limits = [ new LlmLimit { Scope = "app", LimitMicros = 0 } ] }));
   // …and that is nobody else's limit: a call that carries none is served, and so is one for another lot.
   Assert.Equal("A line.", Summarise("beans"));
   Assert.Equal("A line.", SummariseWithin("B2", 10000, "beans"));
   // A lot's count is its own.
-  Assert.Equal(0.002m, SpentAgainst("lot:B2"));
-  Assert.Equal(0m, SpentAgainst("lot:A1"));
+  Assert.Equal(0.002m, LlmAllowance.SpentAgainst("lot:B2"));
+  Assert.Equal(0m, LlmAllowance.SpentAgainst("lot:A1"));
 }
 
-/// Asked before a call and again after it, in one unit of work, `SpentAgainst` answers the figure as it stands each
+/// Asked before a call and again after it, in one unit of work, `LlmAllowance.SpentAgainst` answers the figure as it stands each
 /// time — the call settled in a unit of work of its own, and the second answer includes it. The call is the plain
 /// one, a prompt with the call said in full (`Llm.Complete(prompt, call)`).
 [Test(Bank)]
 [runas(Ines)]
 void what_a_limit_has_spent_is_the_figure_now_when_asked_twice_around_a_call() {
-  ScriptedAnswer.Stub((model, request) => { new Heard { What = "asked", About = Scripted.Asked(request) }; return Scripted.Text("A line.", 1000, 200); });
+  ScriptedModel.AnswerFor.Stub((model, request) => { new Heard { What = "asked", About = Scripted.Asked(request) }; return Scripted.Text("A line.", 1000, 200); });
   SummariseWithin("A1", 1000000, "beans");
-  Assert.Equal(0.002m, SpentAgainst("lot:A1"));
+  Assert.Equal(0.002m, LlmAllowance.SpentAgainst("lot:A1"));
   var result = await Llm.Complete("Summarise: more beans", new LlmCall {
     Purpose = "summary", Limits = [ new LlmLimit { Scope = "lot:A1", LimitMicros = 1000000 } ],
   });
@@ -403,25 +403,25 @@ void what_a_limit_has_spent_is_the_figure_now_when_asked_twice_around_a_call() {
   Assert.Equal(2000, result.CostMicros);
   Assert.Equal(1, Heard.Count(h => h.What == "asked" && h.About == "Summarise: more beans"));
   Assert.Equal("summary", ModelCall.OrderByDescending(c => c.At).First().Purpose);
-  Assert.Equal(0.004m, SpentAgainst("lot:A1"));
+  Assert.Equal(0.004m, LlmAllowance.SpentAgainst("lot:A1"));
 }
 
 [Test(Bank)]
 [runas(Ines)]
 void a_declared_limit_reserves_atomically_under_parallel_calls() {
   // Twelve calls, four at a time, against two cents for one lot: three fit (15036 held), a fourth never does.
-  ScriptedAnswer.Stub((model, request) => { Security.HashPassword("a model that takes its time"); return Scripted.Text("A line.", 0, 1000); });
+  ScriptedModel.AnswerFor.Stub((model, request) => { Security.HashPassword("a model that takes its time"); return Scripted.Text("A line.", 0, 1000); });
   SummariseAllWithin("A1", 20000, ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"]);
   Assert.Equal(3, ModelCall.Count(c => c.Outcome == ModelCallOutcome.Served));
   Assert.Equal(9, ModelCall.Count(c => c.Outcome == ModelCallOutcome.OverBudget));
-  Assert.Equal(0.015m, SpentAgainst("lot:A1"));
+  Assert.Equal(0.015m, LlmAllowance.SpentAgainst("lot:A1"));
   Assert.Equal(0, LlmHold.Count());
 }
 
 [Test(Bank)]
 void a_budget_still_binds_a_call_that_carries_a_wider_limit() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
-  runas (Tove) { SetBudget("app", "", LlmBudgetWindow.Day, 0.006m); UnitOfWork.Commit(); }
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
+  runas (Tove) { LlmBudget.Set("app", "", LlmBudgetWindow.Day, 0.006m); UnitOfWork.Commit(); }
   runas (Ines) {
     SummariseWithin("A1", 1000000, "beans");                                        // a dollar for the lot; 2000 spent
     var refused = Assert.Throws<LlmBudgetExceeded>(() => SummariseWithin("A1", 1000000, "beans"));   // the app's 6000 has 4000 left
@@ -432,21 +432,21 @@ void a_budget_still_binds_a_call_that_carries_a_wider_limit() {
 [Test(Bank)]
 [runas(Ines)]
 void what_a_limit_has_counted_is_changed_only_by_the_call_path() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
   SummariseWithin("A1", 10000, "beans");
   Assert.Denied(() => { ForgetWhatALotSpent(); UnitOfWork.Commit(); });
   UnitOfWork.Discard();
   Assert.Denied(() => { ForgeAllowance(); UnitOfWork.Commit(); });
   UnitOfWork.Discard();
-  Assert.Equal(0.002m, SpentAgainst("lot:A1"));
+  Assert.Equal(0.002m, LlmAllowance.SpentAgainst("lot:A1"));
 }
 
 // ── telling somebody ────────────────────────────────────────────────────────────────────────────────────────────────
 
 [Test(Bank)]
 void a_budget_warns_once_when_it_is_nearly_spent() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
-  runas (Tove) { SetBudget("app", "", LlmBudgetWindow.Day, 0.02m, LlmOnLimit.Stop, 0.25m); UnitOfWork.Commit(); }
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
+  runas (Tove) { LlmBudget.Set("app", "", LlmBudgetWindow.Day, 0.02m, LlmOnLimit.Stop, 0.25m); UnitOfWork.Commit(); }
   runas (Ines) {
     Summarise("beans");       // 2000 of 20000: below a quarter
     Summarise("beans");       // 4000
@@ -465,19 +465,19 @@ void a_budget_warns_once_when_it_is_nearly_spent() {
 
 [Test(Bank)]
 void budgets_are_set_only_by_who_manages_the_spend_and_only_through_the_kit() {
-  runas (Ines) { Assert.Throws<NotAuthorized>(() => SetBudget("app", "", LlmBudgetWindow.Day, 100m)); }
+  runas (Ines) { Assert.Throws<NotAuthorized>(() => LlmBudget.Set("app", "", LlmBudgetWindow.Day, 100m)); }
   runas (Tove) { Assert.Denied(() => ForgeBudget()); UnitOfWork.Discard(); }
   runas (Tove) {
-    SetBudget("app", "", LlmBudgetWindow.Day, 0.01m);
+    LlmBudget.Set("app", "", LlmBudgetWindow.Day, 0.01m);
     UnitOfWork.Commit();
     // Setting it again changes the one there is.
-    SetBudget("app", "", LlmBudgetWindow.Day, 0.05m);
+    LlmBudget.Set("app", "", LlmBudgetWindow.Day, 0.05m);
     UnitOfWork.Commit();
     Assert.Equal(50000, LlmBudget.Single().LimitMicros);
-    Assert.True(RemoveBudget("app", "", LlmBudgetWindow.Day));
+    Assert.True(LlmBudget.Withdraw("app", "", LlmBudgetWindow.Day));
     UnitOfWork.Commit();
     Assert.Equal(0, LlmBudget.Count());
-    Assert.False(RemoveBudget("app", "", LlmBudgetWindow.Day));
+    Assert.False(LlmBudget.Withdraw("app", "", LlmBudgetWindow.Day));
   }
 }
 
@@ -485,8 +485,8 @@ void budgets_are_set_only_by_who_manages_the_spend_and_only_through_the_kit() {
 // that caller, still counts what everyone has spent: the app budget Ines used up refuses Omar's call.
 [Test(Bank)]
 void a_caller_reads_nobodys_bookkeeping_and_a_reservation_still_counts_it() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
-  runas (Tove) { SetBudget("app", "", LlmBudgetWindow.Day, 0.006m); UnitOfWork.Commit(); }
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
+  runas (Tove) { LlmBudget.Set("app", "", LlmBudgetWindow.Day, 0.006m); UnitOfWork.Commit(); }
   runas (Ines) { Summarise("beans"); }
   runas (Omar) {
     Assert.Equal(0, LlmSpend.Count());
@@ -502,23 +502,23 @@ void a_caller_reads_nobodys_bookkeeping_and_a_reservation_still_counts_it() {
 }
 
 /// What a limit has spent is a figure the code holding work to it asks for as its caller: a keeper who reads nobody's
-/// spend reads no row of the count, and `SpentAgainst` still answers what the limit has spent. Somebody kept away from
+/// spend reads no row of the count, and `LlmAllowance.SpentAgainst` still answers what the limit has spent. Somebody kept away from
 /// the models is told nothing.
 [Test(Bank)]
 void a_caller_who_reads_no_spend_is_told_what_a_limit_has_spent() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
   runas (Omar) {
     SummariseWithin("B2", 10000, "beans");
     Assert.Equal(0, LlmAllowance.Count());
-    Assert.Equal(0.002m, SpentAgainst("lot:B2"));
+    Assert.Equal(0.002m, LlmAllowance.SpentAgainst("lot:B2"));
   }
-  runas (Rut) { Assert.Equal(0m, SpentAgainst("lot:B2")); }
+  runas (Rut) { Assert.Equal(0m, LlmAllowance.SpentAgainst("lot:B2")); }
 }
 
 [Test(Bank)]
 void what_a_budget_has_counted_is_changed_only_by_the_call_path() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
-  runas (Tove) { SetBudget("app", "", LlmBudgetWindow.Day, 0.006m); UnitOfWork.Commit(); }
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
+  runas (Tove) { LlmBudget.Set("app", "", LlmBudgetWindow.Day, 0.006m); UnitOfWork.Commit(); }
   runas (Ines) { Summarise("beans"); }
   // Nobody turns the count back — not a caller, not the treasurer.
   runas (Ines) { Assert.Denied(() => { ForgetWhatWasSpent(); UnitOfWork.Commit(); }); UnitOfWork.Discard(); }
@@ -533,8 +533,8 @@ void what_a_budget_has_counted_is_changed_only_by_the_call_path() {
 /// kit's own sentence — a refusal, not "it failed for a reason the app did not foresee".
 [Test(Bank)]
 void a_refused_call_inside_an_action_tells_the_actions_caller_why() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
-  runas (Tove) { SetBudget("app", "", LlmBudgetWindow.Day, 0.004m); UnitOfWork.Commit(); }     // less than one call reserves
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
+  runas (Tove) { LlmBudget.Set("app", "", LlmBudgetWindow.Day, 0.004m); UnitOfWork.Commit(); }     // less than one call reserves
   runas (Ines) {
     var result = Actions.Run(Actions.Of(SummariseAsATool).Name, [new ActionValue { Parameter = "note", Value = "beans" }]);
     Assert.Equal(ActionOutcome.Invalid, result.Outcome);
@@ -551,17 +551,17 @@ void a_refused_call_inside_an_action_tells_the_actions_caller_why() {
 /// budget says how much of its use came from outside. Already over, the next session is still recorded.
 [Test(Bank)]
 void an_outside_call_counts_against_the_keys_budget_and_the_next_call_is_refused_when_over() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
-  runas (Tove) { SetBudget("lot", "A1", LlmBudgetWindow.Month, 0.01m); UnitOfWork.Commit(); }
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
+  runas (Tove) { LlmBudget.Set("lot", "A1", LlmBudgetWindow.Month, 0.01m); UnitOfWork.Commit(); }
   runas (Ines) { SummariseFor("A1", "beans"); }                      // 2000 counted: the next one would fit
   runas (Tove) {
-    RecordOutsideModelCall(new OutsideModelCall {
+    OutsideModelCall.Record(new OutsideModelCall {
       Model = "Small", Cost = 0.5m, Account = "host-2 / Max B", At = DateTime.UtcNow.AddMonths(-1), Scopes = ["lot:A1"],
     });
     UnitOfWork.Commit();
-    Assert.Equal(0.002m, SpentIn("lot", "A1", LlmBudgetWindow.Month));
+    Assert.Equal(0.002m, LlmSpend.SpentIn("lot", "A1", LlmBudgetWindow.Month));
 
-    var late = RecordOutsideModelCall(new OutsideModelCall {
+    var late = OutsideModelCall.Record(new OutsideModelCall {
       Model = "Small", Cost = 0.009m, Account = "host-2 / Max B", At = DateTime.UtcNow.AddMinutes(-1), Scopes = ["lot:A1"],
     });
     UnitOfWork.Commit();
@@ -569,8 +569,8 @@ void an_outside_call_counts_against_the_keys_budget_and_the_next_call_is_refused
     Assert.Equal(ModelCallOutcome.Served, row.Outcome);
     Assert.Contains("It took the lot budget for A1 for the month from", row.Problem!);
     Assert.Contains("past its limit ($0.01): counted all the same", row.Problem!);
-    Assert.Equal(0.011m, SpentIn("lot", "A1", LlmBudgetWindow.Month));
-    Assert.Equal(0.009m, SpentFromOutsideIn("lot", "A1", LlmBudgetWindow.Month));
+    Assert.Equal(0.011m, LlmSpend.SpentIn("lot", "A1", LlmBudgetWindow.Month));
+    Assert.Equal(0.009m, LlmSpend.SpentFromOutsideIn("lot", "A1", LlmBudgetWindow.Month));
     Assert.Equal(0, LlmHold.Count());
   }
   runas (Ines) {
@@ -580,10 +580,10 @@ void an_outside_call_counts_against_the_keys_budget_and_the_next_call_is_refused
     Assert.Equal(0, refused.LeftMicros);
   }
   runas (Tove) {
-    RecordOutsideModelCall(new OutsideModelCall { Model = "Small", Cost = 0.001m, Scopes = ["lot:A1"] });
+    OutsideModelCall.Record(new OutsideModelCall { Model = "Small", Cost = 0.001m, Scopes = ["lot:A1"] });
     UnitOfWork.Commit();
-    Assert.Equal(0.012m, SpentIn("lot", "A1", LlmBudgetWindow.Month));
-    Assert.Equal(0.010m, SpentFromOutsideIn("lot", "A1", LlmBudgetWindow.Month));
+    Assert.Equal(0.012m, LlmSpend.SpentIn("lot", "A1", LlmBudgetWindow.Month));
+    Assert.Equal(0.010m, LlmSpend.SpentFromOutsideIn("lot", "A1", LlmBudgetWindow.Month));
   }
 }
 
@@ -594,15 +594,15 @@ void an_outside_call_counts_against_the_keys_budget_and_the_next_call_is_refused
 /// nothing else named — and the next call on the key finds no room. A call on another key is not held by it.
 [Test(Bank)]
 void a_budget_on_a_key_holds_its_calls_made_here_and_recorded_from_elsewhere() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
-  runas (Tove) { SetBudget("key", "fund", LlmBudgetWindow.Month, 0.01m); UnitOfWork.Commit(); }
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
+  runas (Tove) { LlmBudget.Set("key", "fund", LlmBudgetWindow.Month, 0.01m); UnitOfWork.Commit(); }
   runas (Ines) { SummariseOnKey("fund", "beans"); }                       // 2000 counted
   runas (Tove) {
-    var outside = RecordOutsideModelCall(new OutsideModelCall { Model = "Small", Cost = 0.008m, Account = "fund", Purpose = "Build: lot A1" });
+    var outside = OutsideModelCall.Record(new OutsideModelCall { Model = "Small", Cost = 0.008m, Account = "fund", Purpose = "Build: lot A1" });
     UnitOfWork.Commit();
     Assert.Contains("key:fund", ModelCall.Single(c => c.Call == outside).Scopes);
-    Assert.Equal(0.01m, SpentIn("key", "fund", LlmBudgetWindow.Month));
-    Assert.Equal(0.008m, SpentFromOutsideIn("key", "fund", LlmBudgetWindow.Month));
+    Assert.Equal(0.01m, LlmSpend.SpentIn("key", "fund", LlmBudgetWindow.Month));
+    Assert.Equal(0.008m, LlmSpend.SpentFromOutsideIn("key", "fund", LlmBudgetWindow.Month));
   }
   runas (Ines) {
     var refused = Assert.Throws<LlmBudgetExceeded>(() => SummariseOnKey("fund", "beans"));
@@ -618,7 +618,7 @@ void a_budget_on_a_key_holds_its_calls_made_here_and_recorded_from_elsewhere() {
 /// busy — never moved to another key.
 [Test(Bank)]
 void a_key_at_its_concurrent_cap_refuses_the_call_and_never_moves_it_to_another_key() {
-  ScriptedAnswer.Stub((model, request) => { Security.HashPassword("a key that takes its time"); return Scripted.Text("from " + model); });
+  ScriptedModel.AnswerFor.Stub((model, request) => { Security.HashPassword("a key that takes its time"); return Scripted.Text("from " + model); });
   runas (Ines) {
     SummariseAllOnKey("members", ["a", "b", "c", "d", "e", "f", "g", "h"]);
     Assert.True(ModelCall.Count(c => c.Outcome == ModelCallOutcome.Served) >= 1);
@@ -638,8 +638,8 @@ int ResetTheTurnstileAtOnce() => LlmTurnstile.Where(t => t.Name == "spend").Upda
 
 [Test(Bank)]
 void a_signed_in_caller_cannot_make_or_move_the_turnstile() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
-  runas (Tove) { SetBudget("app", "", LlmBudgetWindow.Day, 1m); UnitOfWork.Commit(); }
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
+  runas (Tove) { LlmBudget.Set("app", "", LlmBudgetWindow.Day, 1m); UnitOfWork.Commit(); }
   // A call under a budget passes the turnstile, which the kit makes on the app's first call.
   runas (Ines) { Summarise("beans"); }
   runas (Ines) {

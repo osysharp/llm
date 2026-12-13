@@ -1,0 +1,77 @@
+namespace Osysharp.Llm;
+
+/// What the model answered, all at once.
+///
+/// ⚠ THE TOKEN COUNTS ARE THE PROVIDER'S OWN, and the meter prices from them. Report what the provider reported —
+/// an estimate here becomes somebody's bill.
+public class LlmResponse {
+  public List<LlmContentBlock> Content = [];
+  public LlmStopReason StopReason = LlmStopReason.EndTurn;
+  public int InputTokens = 0;
+  public int OutputTokens = 0;
+  /// Prompt-cache accounting, when the provider reports it. 0 when it does not.
+  public int CacheCreationTokens = 0;
+  public int CacheReadTokens = 0;
+  /// Of `CacheCreationTokens`, those written for the provider's LONG lifetime (Anthropic's hour: `Shared` and `Session`
+  /// content); the rest for its short one (a round of tools). The meter prices each at its own rate
+  /// (`LlmPrice.CacheWriteHour`, `CacheWrite`).
+  public int CacheCreationHourTokens = 0;
+  /// How many times the provider's own tools ran (`LlmRequest.ServerTools`), as the provider reports them. The meter
+  /// prices each from the price book.
+  public int WebSearches = 0;
+  public int WebFetches = 0;
+
+  /// The text of an answer: its text blocks, joined.
+  public static string TextOf(LlmResponse response) {
+    var text = "";
+    foreach (var b in response.Content) { if (b.Kind == LlmBlockKind.Text) { text = text + (b.Text ?? ""); } }
+    return text;
+  }
+
+  /// The JSON inside an answer: the answer itself, without a code fence a model wrapped it in or words around it.
+  public static string JsonIn(string answer) {
+    var a = answer.Trim();
+    if (a.StartsWith("```")) {
+      var firstLine = a.IndexOf("\n");
+      if (firstLine >= 0) { a = a.Substring(firstLine + 1); }
+      if (a.EndsWith("```")) { a = a.Substring(0, a.Length - 3); }
+      a = a.Trim();
+    }
+    if (a.StartsWith("{") || a.StartsWith("[") || a.StartsWith("\"")) { return a; }
+    var open = a.IndexOf("{");
+    var close = a.LastIndexOf("}");
+    if (open >= 0 && close > open) { return a.Substring(open, close - open + 1); }
+    return a;
+  }
+
+  /// Is `text` one JSON document?
+  public static bool IsJson(string text) {
+    if (text.Trim() == "") { return false; }
+    var t = text.Trim();
+    try {
+      if (t.StartsWith("{")) { var o = JsonSerializer.Deserialize<Dictionary<string, Json>>(t); return true; }
+      if (t.StartsWith("[")) { var a = JsonSerializer.Deserialize<List<Json>>(t); return true; }
+    } catch (Exception e) {
+      return false;
+    }
+    // A bare value — a string, a number, true, false, null — is a document too.
+    return t.StartsWith("\"") || t == "true" || t == "false" || t == "null" || Regex.IsMatch(t, "^-?[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$");
+  }
+
+  /// A chat model's answer to a decision, read as one: the value it chose and its own estimate of how sure it is. An
+  /// answer that is not the document asked for is the provider's failure — the next candidate is asked.
+  public static LlmDecision DecisionFrom(LlmResponse response) {
+    var text = JsonIn(TextOf(response));
+    if (!IsJson(text) || !text.StartsWith("{")) {
+      throw new ExternalServiceException("The model did not answer with the decision document it was asked for. Its answer began: "
+        + (text.Length > 200 ? text.Substring(0, 200) : text));
+    }
+    var envelope = JsonSerializer.Deserialize<DecisionEnvelope>(text);
+    return new LlmDecision {
+      ValueJson = envelope.value, Confidence = Clamp01(envelope.confidence), Calibrated = false,
+      InputTokens = response.InputTokens, OutputTokens = response.OutputTokens,
+    };
+  }
+
+  internal static decimal Clamp01(decimal value) { return value < 0 ? 0 : value > 1 ? 1 : value; }
+}

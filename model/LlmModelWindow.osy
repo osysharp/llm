@@ -1,0 +1,7 @@
+namespace Osysharp.Llm;
+
+/// One model's input window, by the app's name for it (`LlmTaskFacts.InputWindows`).
+public class LlmModelWindow {
+  public string Model = "";
+  public int Tokens = 0;
+}

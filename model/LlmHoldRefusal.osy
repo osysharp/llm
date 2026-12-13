@@ -1,0 +1,4 @@
+namespace Osysharp.Llm;
+
+/// Why a reservation was refused.
+public enum LlmHoldRefusal { None, OverBudget, Busy }

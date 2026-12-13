@@ -1,0 +1,8 @@
+namespace Osysharp.Llm;
+
+/// One alternative a decision weighed, and the share of its confidence that went there.
+public class LlmDecisionChoice {
+  /// The alternative, as JSON of the decided type.
+  public string ValueJson = "";
+  public decimal Confidence = 0;
+}

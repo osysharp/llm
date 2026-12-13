@@ -1,0 +1,5 @@
+namespace Osysharp.Llm;
+
+/// Whether a person is waiting. `Batch` is a first-class routing target — a provider's batch endpoint is
+/// substantially cheaper — not an afterthought.
+public enum LlmLatencySensitivity { Interactive, Background, Batch }

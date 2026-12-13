@@ -1,0 +1,4 @@
+namespace Osysharp.Llm;
+
+/// The operator has switched generative AI off for this app.
+public class LlmSwitchedOff : LlmRefused { }

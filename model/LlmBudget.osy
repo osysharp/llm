@@ -1,0 +1,124 @@
+namespace Osysharp.Llm;
+
+/// ⭐ A LIMIT ON SPEND: at most `LimitMicros` in each `Window`, for the calls charged to one scope.
+///
+/// A scope is a KIND and a SUBJECT — `app` (no subject), `requester` and a person's id, `model` and a model's name,
+/// or whatever a caller names on its calls: `task:8f1c…`, `agent:Screener`. A budget with an empty `Subject` is for
+/// EVERY subject of its kind, each with an allowance of its own — "each person, five dollars a day" is one row.
+/// A budget naming a subject overrides that one for it.
+///
+/// Made and changed only by `Set` and `Withdraw`.
+[Unique(Scope, Subject, Window)]
+public entity LlmBudget {
+  [Required, MaxLength(80)] string Scope;
+  [MaxLength(200)] string Subject = "";
+  LlmBudgetWindow Window = LlmBudgetWindow.Day;
+  /// The limit, in millionths of a US dollar.
+  [Min(0)] long LimitMicros = 0;
+  /// What a call does when there is no room: stop, or step down to a cheaper model. A call may say otherwise.
+  LlmOnLimit OnLimit = LlmOnLimit.Stop;
+  /// The share of the limit at which `LlmBudgetNearlySpent` is raised, once a period. 0: never.
+  [Min(0), Max(1)] decimal WarnAt = 0.8m;
+
+  security {
+    allow read when UsesModels || ManagesModelSpend || ReadsModelUsage;
+    allow create, update, delete when ManagesModelSpend;
+    deny create except via Set;
+    deny update LimitMicros, OnLimit, WarnAt except via Set;
+    deny delete except via Withdraw, ModelCall.ForgetRequester;
+  }
+
+  // ── setting budgets ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /// Set the budget for `scope` (and `subject` within it — "" for every subject, each on its own) in `window` to
+  /// `limit` US dollars. Setting one that exists changes its limit; what was already spent this period still counts.
+  /// `why` says why, in a line: the change is kept with it, with who made it and when (`LlmBudgetChange`).
+  [Server, Authorize(ManagesModelSpend)]
+  public static void Set(string scope, string subject, LlmBudgetWindow window, decimal limit,
+                        LlmOnLimit onLimit = LlmOnLimit.Stop, decimal warnAt = 0.8m, string why = "") {
+    if (scope.Trim() == "" || scope.IndexOf(":") >= 0) {
+      throw new ValidationException("A budget's scope is one word — \"app\", \"requester\", \"task\" — without a colon; the subject goes beside it.");
+    }
+    if (limit < 0) { throw new ValidationException("A budget's limit cannot be negative. Set 0 to allow nothing."); }
+    var reason = ChangeReason(why);
+    var micros = (long)Math.Round(limit * 1000000m);
+    var budget = LlmBudget.FirstOrDefault(b => b.Scope == scope && b.Subject == subject && b.Window == window);
+    long? was = null;
+    if (budget == null) {
+      new LlmBudget { Scope = scope, Subject = subject, Window = window, LimitMicros = micros, OnLimit = onLimit, WarnAt = warnAt };
+    } else {
+      was = budget.LimitMicros;
+      budget.LimitMicros = micros;
+      budget.OnLimit = onLimit;
+      budget.WarnAt = warnAt;
+    }
+    new LlmBudgetChange { Scope = scope, Subject = subject, Window = window, Kind = LlmBudgetChangeKind.Set, LimitMicros = micros,
+                          WasMicros = was, OnLimit = onLimit, WarnAt = warnAt, By = ModelCall.CurrentRequester(), Why = reason };
+  }
+
+  /// Remove a budget, and what was counted against it. False when there was none. `why` says why; the removal is kept with
+  /// it, with who made it and when (`LlmBudgetChange`).
+  [Server, Authorize(ManagesModelSpend)]
+  public static bool Withdraw(string scope, string subject, LlmBudgetWindow window, string why = "") {
+    var reason = ChangeReason(why);
+    var budget = LlmBudget.FirstOrDefault(b => b.Scope == scope && b.Subject == subject && b.Window == window);
+    if (budget == null) { return false; }
+    new LlmBudgetChange { Scope = scope, Subject = subject, Window = window, Kind = LlmBudgetChangeKind.Removed, LimitMicros = 0,
+                          WasMicros = budget.LimitMicros, OnLimit = budget.OnLimit, WarnAt = budget.WarnAt, By = ModelCall.CurrentRequester(),
+                          Why = reason };
+    foreach (var spend in LlmSpend.Where(s => s.Budget == budget).ToList()) { spend.Delete(); }
+    budget.Delete();
+    return true;
+  }
+
+  /// Why a budget changed, as it is kept: trimmed, at most 600 characters.
+  public static string ChangeReason(string why) {
+    var reason = why.Trim();
+    if (reason.Length > 600) { throw new ValidationException("Say why a budget changed in at most 600 characters."); }
+    return reason;
+  }
+
+  /// The first day of the period `at` falls in.
+  public static DateOnly PeriodOf(LlmBudgetWindow window, DateTime at) {
+    if (window == LlmBudgetWindow.Day) { return DateOnly.FromDateTime(at); }
+    if (window == LlmBudgetWindow.Month) { return new DateOnly(at.Year, at.Month, 1); }
+    return new DateOnly(2000, 1, 1);
+  }
+
+  /// The budgets a call's scopes fall under, in one read: for each scope and window, the budget naming its subject, else
+  /// the one for every subject of its kind.
+  public static List<LlmBudgetFor> CoveringScopes(List<string> scopes) {
+    List<LlmBudgetFor> answer = [];
+    List<string> kinds = [];
+    foreach (var line in scopes) {
+      var kind = line.Substring(0, line.IndexOf(":"));
+      if (!kinds.Contains(kind)) { kinds.Add(kind); }
+    }
+    var rows = LlmBudget.Where(b => kinds.Contains(b.Scope)).ToList();
+    if (rows.Count == 0) { return answer; }
+    foreach (var line in scopes) {
+      var colon = line.IndexOf(":");
+      var kind = line.Substring(0, colon);
+      var subject = line.Substring(colon + 1);
+      foreach (var b in rows) {
+        if (b.Scope != kind) { continue; }
+        if (b.Subject == subject) { answer.Add(new LlmBudgetFor { Budget = b, Subject = subject }); continue; }
+        if (b.Subject != "") { continue; }
+        // The budget for every subject of this kind — unless one names this subject for the same window.
+        var named = false;
+        foreach (var other in rows) {
+          if (other.Scope == kind && other.Window == b.Window && other.Subject == subject && subject != "") { named = true; }
+        }
+        if (!named) { answer.Add(new LlmBudgetFor { Budget = b, Subject = subject }); }
+      }
+    }
+    return answer;
+  }
+
+  /// A scope as it is recorded: `kind:subject`, trimmed; a bare kind gets its colon. "" for nothing.
+  public static string ScopeLine(string scope) {
+    var line = scope.Trim();
+    if (line == "") { return ""; }
+    return line.IndexOf(":") < 0 ? line + ":" : line;
+  }
+}

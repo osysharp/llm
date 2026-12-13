@@ -1,0 +1,16 @@
+namespace Osysharp.Llm;
+
+/// How a provider caches a model's prompts (`LlmCaching.Kind`).
+public enum LlmCacheKind {
+  /// It says nothing of a cache — the default for a provider that declares nothing. Prices and reservations stay
+  /// conservative: a write may cost 1.25 or 2 times `Input`, and a read is priced as `Input` unless the price says less.
+  None,
+  /// The provider caches the prompt's stable-first prefix by itself (OpenAI, Gemini). Nothing is placed.
+  Automatic,
+  /// The provider caches where the request marks it (Anthropic): its kit places the marks from each piece's level.
+  Explicit,
+  /// The provider caches nothing: it never bills a write or a read. A prompt is priced and reserved at `Input`, whatever
+  /// a price says a write costs, and the cache rates a price leaves unsaid are `Input` — an endpoint with no cache, or a
+  /// test's scripted model (`ScriptedModel.Caching`).
+  Never,
+}

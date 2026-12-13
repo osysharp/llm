@@ -1,0 +1,13 @@
+namespace Osysharp.Llm;
+
+/// How hard the model works on an answer — how much it thinks, how many tools it reaches for, how thorough it is.
+/// Higher costs more tokens and takes longer.
+public enum LlmEffort {
+  Low,
+  Medium,
+  High,
+  /// Between `High` and `Max`: long agentic and coding work.
+  XHigh,
+  /// The most the model has, for work where being right matters more than the cost.
+  Max,
+}

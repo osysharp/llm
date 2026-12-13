@@ -1,0 +1,9 @@
+namespace Osysharp.Llm;
+
+/// A call that was refused BEFORE anything was sent to a provider. Catch it to tell "we chose not to" from "they
+/// failed" — a provider's failure is an `ExternalServiceException`.
+///
+/// A `ConflictException` — it cannot be done as things stand: the switch is off, no model is admitted, the money is
+/// spent, every model is busy. So whoever ran the code that made the call — a page, an endpoint, a model whose tool
+/// it was — is told why, in these words, instead of "it failed for a reason the app did not foresee".
+public class LlmRefused : ConflictException { }

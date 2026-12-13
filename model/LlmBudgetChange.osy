@@ -1,0 +1,50 @@
+namespace Osysharp.Llm;
+
+/// ⭐ ONE CHANGE TO A BUDGET: who made it, why, when, and what the budget became — one row for every `LlmBudget.Set` and
+/// `LlmBudget.Withdraw`, written by them alone and never changed, so a budget's history is read back whole:
+///
+///     LlmBudget.Set("product", p.Key, LlmBudgetWindow.Day, 5, why: "Launch week: the designer answers more");
+///     var history = LlmBudgetChange.Where(c => c.Scope == "product" && c.Subject == p.Key).OrderBy(c => c.At).ToList();
+///
+/// Read by whoever reads or manages model spend. A person taken off the meter (`ModelCall.ForgetRequester`) is taken off
+/// the changes they made, and the history of a budget that named them goes with it.
+public entity LlmBudgetChange {
+  /// The budget: its scope, its subject ("" for every subject of the kind) and its window.
+  [Required, Immutable, MaxLength(80), Index] string Scope;
+  [Immutable, MaxLength(200)] string Subject = "";
+  [Immutable] LlmBudgetWindow Window = LlmBudgetWindow.Day;
+  [Immutable] LlmBudgetChangeKind Kind = LlmBudgetChangeKind.Set;
+  /// The limit it was set to, in millionths of a US dollar (0 when removed), and the limit it had before — null when
+  /// there was no budget.
+  [Immutable] long LimitMicros = 0;
+  [Immutable] long? WasMicros;
+  /// What it was set to do at its limit, and the share it warns at.
+  [Immutable] LlmOnLimit OnLimit = LlmOnLimit.Stop;
+  [Immutable] decimal WarnAt = 0.8m;
+  /// ⭐ WHO CHANGED IT, by their id, as the meter keeps who a call ran for (`ModelCall.Requester`): the signed-in person,
+  /// or the actor the code ran as. Null for the app's own code, and once they were taken off the meter — `ByErased` tells
+  /// the two apart.
+  [Index, Classification(Personal.Identity)] Guid? By;
+  /// ⭐ A PERSON MADE IT AND WAS TAKEN OFF THE METER (`ModelCall.ForgetRequester`), and when: the row keeps that somebody
+  /// did, never who. False with `By` null: the app's own code made it.
+  bool ByErased = false;
+  DateTime? ByErasedAt;
+  /// ⭐ WHY, in the words of whoever changed it (`LlmBudget.Set(…, why:)`). "" when they gave none.
+  [Immutable, MaxLength(600)] string Why = "";
+  [Immutable] DateTime At = DateTime.UtcNow;
+
+  security {
+    allow read when ManagesModelSpend || ReadsModelUsage;
+    allow create, update, delete when ManagesModelSpend;
+    // SECURITY-INVARIANT(llm-a-budgets-history-is-written-only-by-its-changes): a row is written only by the change it
+    // records (`LlmBudget.Set`, `LlmBudget.Withdraw`), never by a request or another function, and afterwards only loses who made
+    // it, through `ModelCall.ForgetRequester`, which marks it `ByErased` with when — so the history says a person was
+    // erased, never that nobody made the change — and deletes the history of a budget naming the person forgotten.
+    // Nothing else deletes a row or touches who made it. Failure mode: whoever manages spend writes a change under
+    // somebody else's name, rewrites why a limit was raised, deletes a change, or blanks who made one so it reads as the
+    // app's own. Guarded by tests/budgets.test.osy `every_budget_change_says_who_made_it_and_why`.
+    deny create except via LlmBudget.Set, LlmBudget.Withdraw;
+    deny update By, ByErased, ByErasedAt except via ModelCall.ForgetRequester;
+    deny delete except via ModelCall.ForgetRequester;
+  }
+}

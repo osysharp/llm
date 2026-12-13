@@ -1,0 +1,6 @@
+namespace Osysharp.Llm;
+
+// What the app says: which models it has, how calls are routed among them, and who may do what.
+
+/// Who may call a model at all. Everyone, until the app says otherwise: `policy UsesModels => IsStaff;`.
+virtual policy UsesModels => true;

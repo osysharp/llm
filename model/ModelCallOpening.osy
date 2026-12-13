@@ -1,0 +1,24 @@
+namespace Osysharp.Llm;
+
+/// Everything a meter row says about an attempt before its outcome is known.
+public class ModelCallOpening {
+  public Guid Call;
+  public int Attempt = 0;
+  public ModelCallKind Kind = ModelCallKind.Complete;
+  public string Model = "";
+  public string ProviderModel = "";
+  public string? FallbackFrom;
+  public string RouteRule = "";
+  public string FactsJson = "";
+  public string RejectedJson = "";
+  public Guid? Requester;
+  public string Scopes = "";
+  public string Purpose = "";
+  public Guid? PriceRow;
+  public long ReservedMicros = 0;
+  /// When it was made — null: now, as the attempt ends; and the account it ran on (`ModelCall.Account`).
+  public DateTime? At;
+  public string Account = "";
+  /// The effort the request asked for (`ModelCall.Effort`).
+  public string Effort = "";
+}

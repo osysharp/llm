@@ -1,0 +1,55 @@
+namespace Osysharp.Llm;
+
+/// ⭐ HOW A MODEL'S PROMPTS ARE CACHED, as its provider declares it (`LlmModel.Caching()`): read-only facts an app or a
+/// designer reads, and what the kit's default prices and reservations are made from.
+///
+/// ⛔ THE PROVIDER'S CONTRACT: `Shared` and `Session` content is written at the LAST lifetime (`Lifetimes`, shortest
+/// first), and a round of tools at the FIRST. So the reservation holds the dearest rate a request may be written at.
+public class LlmCaching {
+  public LlmCacheKind Kind = LlmCacheKind.None;
+  /// The lifetimes the provider writes, shortest first, each with its write price as a factor of `Input`. Empty: none, or
+  /// none the provider states (a cache that charges nothing to write).
+  public List<LlmCacheTerm> Lifetimes = [];
+  /// The shortest prefix that caches, in tokens. A shorter one is sent as it is and simply not cached.
+  public int MinimumTokens = 0;
+  /// A cache read's price as a factor of `Input`.
+  public decimal ReadFactor = 1;
+  /// True: a written token may be settled at its write price ON TOP of the input price of the same token — the
+  /// provider's usage may report its writes beside the prompt's count rather than inside it, and its kit settles them so
+  /// (OpenAI's Chat Completions). So a prompt is reserved at `Input` plus the dearest write, never at the write alone.
+  public bool WritesBesidePrompt = false;
+
+  /// What a price leaves unsaid defaults to (`LlmPrice`, `ModelPrice.Set`), per million tokens at `input`: a read, a write
+  /// for the first lifetime, and one for the last. A provider that declares nothing (`None`) keeps the conservative rates:
+  /// a read at `Input`, writes at 1.25 and 2 times it, so nothing is priced below what a provider may bill.
+  internal decimal DefaultCacheRead(decimal input) { return Kind == LlmCacheKind.None ? input : input * ReadFactor; }
+  internal decimal DefaultCacheWrite(decimal input) {
+    if (Lifetimes.Count > 0) { return input * Lifetimes[0].WriteFactor; }
+    return Kind == LlmCacheKind.None ? input * 1.25m : input;
+  }
+  internal decimal DefaultCacheWriteLong(decimal input) {
+    if (Lifetimes.Count > 0) { return input * Lifetimes[Lifetimes.Count - 1].WriteFactor; }
+    return Kind == LlmCacheKind.None ? input * 2 : input;
+  }
+
+  /// How a model's prompts are cached on this call: by the key's client when it runs on one, else by its own.
+  public static LlmCaching ForModel(LlmModel model, LlmKey? key) { return key == null ? model.Caching() : key!.CachingOf(model.ProviderModel()); }
+
+  /// How the app's model `model` is cached by its provider (`LlmModel.Caching()`), for the rates a price leaves unsaid;
+  /// none for a model the app does not declare. Reading the app's models works out `app.Llm`, which may read the app's own
+  /// rows — and a read of rows this unit of work changed and has not saved is refused. That is not a fault of the price:
+  /// it is refused as one that cannot be set as things stand, in words that say what to do.
+  public static LlmCaching ToPrice(string model) {
+    List<LlmModel> models;
+    try {
+      models = App.Setting<LlmSetup>().Models;
+    } catch (Exception e) {
+      Log.Warning($"SetModelPrice could not read the app's models (app.Llm) to price {model}'s cache: {e.Message}");
+      throw new ConflictException($"The price of {model} leaves its cache rates to be read from how its provider caches it, "
+        + "and the app's models (app.Llm) cannot be read now. Give cacheRead, cacheWrite and cacheWriteHour; or, if the app's "
+        + "models read a change this unit of work has not saved yet, set the price before that change or once it is saved.");
+    }
+    foreach (var m in models) { if (m.NameOf() == model) { return m.Caching(); } }
+    return new LlmCaching();
+  }
+}

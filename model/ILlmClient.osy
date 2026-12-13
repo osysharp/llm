@@ -1,0 +1,70 @@
+namespace Osysharp.Llm;
+
+/// ⭐ WHAT A MODEL PROVIDER IMPLEMENTS. An app names one on each model it declares (`LlmModel.Client`), and
+/// `Llm.Complete` / `Llm.Stream` call it for every turn that model serves.
+///
+/// ⛔ WHAT SURROUNDS THIS CALL IS NOT THE PROVIDER'S, AND A PROVIDER CANNOT OPT OUT OF IT. The operator's AI switch,
+/// the budget reservation, the meter row and the fallback walk all happen in this package, around the call, from the
+/// token counts the provider reports. So a provider is never asked to police spend.
+///
+/// ⛔ AND THE MODEL IS ALREADY DECIDED. `request.Model` is what the app's router chose; a provider serves it or fails
+/// with an `ExternalServiceException`, which is what moves the call on to the next candidate.
+///
+/// SECURITY-INVARIANT(model-calls-are-metered-by-the-llm-kit). Guarded by AModelProviderIsCalledOnlyByTheLlmKitTests.
+/// ⛔ ONLY THIS PACKAGE CALLS IT. `Complete` and `Stream` are `internal`: any package may implement them — that is what
+/// a provider is — and only `Osysharp.Llm` may call them, which it does in exactly three places (`Llm.CompleteWith`,
+/// `Llm.StreamWith`, `Llm.DecideWith`), each of which routes, reserves and meters around the call. An app or another package
+/// that holds a client (`new AnthropicClient { … }` kept in a field of its own) and writes `client.Complete(request)`
+/// does not compile; it calls `Llm.Complete`. So no model call is made that is not on the meter.
+///
+/// A provider writes its own two methods `internal` as well — an implementation may not be wider than the member it
+/// answers.
+public interface ILlmClient {
+  /// The whole answer, once it is ready.
+  internal LlmResponse Complete(LlmRequest request);
+
+  /// The answer as it arrives, ending with a `MessageComplete` event carrying the token counts.
+  internal stream<LlmStreamEvent> Stream(LlmRequest request);
+
+  /// ⭐ THE EFFORTS THIS PROVIDER SENDS `model` (`LlmRequest.Effort`), lowest first — what `LlmModel.Efforts()` answers.
+  /// ⛔ IT SAYS WHAT A CALL DOES: an effort the list leaves out is never sent to that model, so a model that takes none
+  /// answers a request with an effort exactly as one without. Empty, the default: a provider that sends no effort.
+  List<LlmEffort> EffortsOf(string model) { return []; }
+
+  /// Whether `model` thinks on a call this provider sends: adaptive thinking, the model deciding how much, up to the
+  /// effort — what `LlmModel.Thinks()` answers. False, the default: a provider that never turns thinking on.
+  bool Thinks(string model) { return false; }
+
+  /// ⭐ HOW THIS PROVIDER CACHES `model`'s PROMPTS (`LlmCaching`) — what `LlmModel.Caching()` answers, and what the kit's
+  /// default prices and reservations are made from. ⛔ IT SAYS WHAT A CALL DOES: an `Explicit` provider writes `Shared` and
+  /// `Session` content at its last lifetime and a round of tools at its first; an `Automatic` one may write any request at
+  /// any of them. Kind `None`, the default: a provider that says nothing, priced and reserved conservatively.
+  LlmCaching CachingOf(string model) { return new LlmCaching(); }
+
+  /// ⭐ THE PROVIDER'S OWN TOOLS THIS PROVIDER RUNS FOR `model` (`LlmRequest.ServerTools`) — web search, web fetch: what
+  /// `LlmModel.ServerTools()` answers. ⛔ IT SAYS WHAT A CALL DOES: a request offering a kind this list leaves out is never
+  /// sent to `model` — the call goes on to the next candidate, and is refused when none runs it. Empty, the default: a
+  /// provider that runs none of them.
+  List<LlmServerToolKind> ServerToolsOf(string model) { return []; }
+
+  /// ⭐ WHETHER THIS PROVIDER CAN SEND `model` THE PROVIDER'S OWN TOOLS `request` OFFERS EXACTLY AS WRITTEN — every kind, and
+  /// every list of domains (`LlmServerTool.AllowedDomains`, `BlockedDomains`) the organisation's floor has written onto it.
+  /// ⛔ IT SAYS WHAT A CALL DOES: a provider whose tool cannot hold a list as written (too many entries, a path, a model
+  /// whose search reaches past the list) answers false, and the call is passed over before anything is held or sent —
+  /// never sent with the list loosened. The default: every offered kind is one `ServerToolsOf(model)` lists.
+  bool SendsServerTools(string model, LlmRequest request) {
+    var runs = ServerToolsOf(model);
+    return request.ServerTools.All(t => runs.Contains(t.Kind));
+  }
+
+  /// ⭐ `model`'s INPUT WINDOW as this provider knows it: the most tokens one request to it may hold. What
+  /// `ModelPrice.InputWindowOf(model)` answers when neither the price book nor the app's declaration says one. 0, the
+  /// default: a provider that does not say.
+  int InputWindowOf(string model) { return 0; }
+
+  /// ⭐ THE FILES THIS PROVIDER HANDS `model` TO READ — `Image` (a picture) and `Document` (a PDF), the kinds of block a
+  /// request may carry them as: what `LlmModel.Files()` answers. ⛔ IT SAYS WHAT A CALL DOES: a request carrying a kind this
+  /// list leaves out is never sent to `model` — the call goes on to the next candidate, and is refused when none reads it
+  /// (`LlmRouteDenied`, naming what each lacked). Empty, the default: a provider that hands a model no file.
+  List<LlmBlockKind> FilesOf(string model) { return []; }
+}

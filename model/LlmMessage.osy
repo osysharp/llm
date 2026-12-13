@@ -1,0 +1,25 @@
+namespace Osysharp.Llm;
+
+/// One message in the conversation. `Role` is "user" or "assistant" — the two every provider agrees on.
+public class LlmMessage {
+  public string Role = "user";
+  public List<LlmContentBlock> Content = [];
+
+  /// What the message is called where a record names what a model was given — "Earlier turn", "The design's outline".
+  /// Never sent: a provider reads the content alone. "": it has no name of its own, and a record names it by its place.
+  public string Name = "";
+
+  /// How long what this message says is reused (`LlmCacheStability`). `Turn` unless said: a plain question is read only by
+  /// the turn that asks it. The earlier turns of a conversation are `Session`.
+  public LlmCacheStability Stability = LlmCacheStability.Turn;
+
+  /// The index of the model's last message in `messages`; -1 when there is none.
+  public static int LastFromModel(List<LlmMessage> messages) {
+    var at = messages.Count - 1;
+    while (at >= 0) {
+      if (messages[at].Role == "assistant") { return at; }
+      at = at - 1;
+    }
+    return -1;
+  }
+}

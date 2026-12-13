@@ -1,0 +1,13 @@
+namespace Osysharp.Llm;
+
+/// Whether the model may, must or may not call a tool this turn.
+public enum LlmToolChoice {
+  /// The model decides. What every provider does when nothing is said.
+  Auto,
+  /// It must call one of the tools — any of them.
+  Any,
+  /// It must not call a tool, though they stay declared (so a cached prefix holding them still matches).
+  None,
+  /// It must call the tool named in `LlmRequest.ToolChoiceName`.
+  Named,
+}

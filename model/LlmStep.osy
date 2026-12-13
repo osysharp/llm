@@ -1,0 +1,26 @@
+namespace Osysharp.Llm;
+
+/// Which step of a larger job a call is — so a policy can choose per step ("plan with the best, fill with the
+/// cheapest") and a record can explain per step. A call that is not part of one is `Call`.
+public enum LlmStep {
+  /// A plain call: not a step of anything.
+  Call,
+  /// Planning the work.
+  Plan,
+  /// Doing a turn of it.
+  Act,
+  /// A helper's turn, on a share of the parent's allowance.
+  Delegate,
+  /// Filling in one tool's arguments, or repairing an answer that did not fit its shape.
+  Fill,
+  /// Shortening: a digest, a hand-over, a compaction.
+  Summarize,
+  /// Judging another answer.
+  Judge,
+  /// A guard's check on what goes in or comes out.
+  Guard,
+  /// Proposing what to do differently next time.
+  Reflect,
+  /// Asking a more capable model for advice on one focused question, by the model doing the work.
+  Consult,
+}

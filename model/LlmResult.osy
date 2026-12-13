@@ -1,0 +1,19 @@
+namespace Osysharp.Llm;
+
+/// What a call answered, and what it took to get the answer.
+public class LlmResult {
+  public LlmResponse Response = new LlmResponse();
+  /// The model that served it, by the app's name.
+  public string Model = "";
+  /// What it cost, in millionths of a US dollar — this call's serving attempt. Failed attempts cost nothing.
+  public long CostMicros = 0;
+  /// The call's id: what its meter rows share (`ModelCall.Call`).
+  public Guid Call;
+  /// How many models were tried before one answered: 1 when the first did.
+  public int Attempts = 1;
+  /// The router's rule that ordered the candidates.
+  public string RouteRule = "";
+
+  /// The answer's text — its text blocks, joined.
+  public string Text() { return LlmResponse.TextOf(Response); }
+}

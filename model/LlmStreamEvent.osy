@@ -1,0 +1,36 @@
+namespace Osysharp.Llm;
+
+/// One event of a streamed answer.
+public class LlmStreamEvent {
+  public LlmStreamEventKind Kind = LlmStreamEventKind.TextDelta;
+
+  public string? Delta;
+  public string? ToolUseId;
+  public string? ToolName;
+  public string? InputDelta;
+
+  public LlmStopReason StopReason = LlmStopReason.EndTurn;
+  public int InputTokens = 0;
+  public int OutputTokens = 0;
+  public int CacheCreationTokens = 0;
+  public int CacheReadTokens = 0;
+  /// `MessageComplete`: of `CacheCreationTokens`, those written for the long lifetime, as for `LlmResponse`.
+  public int CacheCreationHourTokens = 0;
+  /// `MessageComplete`: the provider's own tools' uses, as for `LlmResponse`.
+  public int WebSearches = 0;
+  public int WebFetches = 0;
+  /// `MessageComplete`: the whole answer, as `LlmResponse.Content` would be — see `MessageComplete`.
+  public List<LlmContentBlock> Content = [];
+  /// `ProviderBlock`: the block.
+  public LlmContentBlock? Block;
+  /// `Citation`: the source cited.
+  public string? CitationJson;
+
+  /// `MessageComplete`, as `Llm.Stream` hands it on — NOT a provider's to fill: the model that served the answer (by
+  /// the app's name), the router's rule that chose it, the call's id on the meter, and what it cost in millionths of
+  /// a US dollar. What `LlmResult` says of a call that is not streamed.
+  public string Model = "";
+  public string RouteRule = "";
+  public Guid? Call;
+  public long CostMicros = 0;
+}

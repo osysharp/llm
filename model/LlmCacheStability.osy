@@ -1,0 +1,25 @@
+namespace Osysharp.Llm;
+
+/// ⭐ HOW LONG WHAT YOU WRITE IS REUSED — said on every piece of a request: the tools (`LlmRequest.ToolsStability`), each
+/// system segment and each message. The provider kit places its cache from it; the app places nothing.
+///
+///     new LlmSystemSegment { Content = instructions },                                       // Shared, the default
+///     new LlmSystemSegment { Content = snapshot, Stability = LlmCacheStability.Session },
+///     new LlmMessage { Role = "user", Content = …, Stability = LlmCacheStability.Session },  // an earlier turn
+///
+/// ⛔ MOST STABLE FIRST, everywhere: tools, then system segments, then messages, in the order a request is read. A request
+/// that puts a less stable piece before a more stable one is refused before anything is routed, reserved or sent
+/// (`LlmRequest.CacheOrderProblem`): whatever follows a piece that changes can never be read from a cache.
+///
+/// Each level names how long its content is reused, and each provider maps that to its own lifetimes (`LlmModel.Caching()`):
+/// on Anthropic `Shared` and `Session` are cached for an hour and a round of tools for five minutes; OpenAI and Gemini
+/// cache the stable-first prefix themselves.
+public enum LlmCacheStability {
+  /// The same for every call of this kind, across sessions and entities: instructions, the tool list, reference text.
+  Shared,
+  /// The same across the turns of one session or entity, which come minutes to an hour apart: an entity's snapshot, the
+  /// conversation so far.
+  Session,
+  /// Read only within this turn, by its later rounds of tools: the question, today's date, what changed since last turn.
+  Turn,
+}

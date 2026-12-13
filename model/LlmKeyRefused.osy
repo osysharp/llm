@@ -1,0 +1,8 @@
+namespace Osysharp.Llm;
+
+/// The call named a key the app does not hold, or one the signed-in caller may not spend (`UsesModelKey`). Nothing
+/// was held, written or sent.
+public class LlmKeyRefused : LlmRefused {
+  /// The key it named.
+  public string Key = "";
+}

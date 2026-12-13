@@ -1,0 +1,8 @@
+namespace Osysharp.Llm;
+
+/// One lifetime a provider writes its cache for, in minutes, and what a write for it costs: `WriteFactor` times `Input`.
+/// Minutes rather than a `TimeSpan`: a provider may run in another process, and what it declares crosses as numbers.
+public class LlmCacheTerm {
+  public int Minutes = 0;
+  public decimal WriteFactor = 1;
+}

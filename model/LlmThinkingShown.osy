@@ -1,0 +1,9 @@
+namespace Osysharp.Llm;
+
+/// How the model's thinking comes back (`LlmRequest.ThinkingShown`).
+public enum LlmThinkingShown {
+  /// A summary of it, in words the caller can read as they are written (`LlmStreamEventKind.ThinkingDelta`).
+  Summarized,
+  /// None of its words: the thinking blocks carry only what goes back to the provider.
+  Omitted,
+}

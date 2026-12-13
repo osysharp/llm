@@ -1,0 +1,102 @@
+namespace Osysharp.Llm;
+
+/// ⭐ ONE KEY THE APP HOLDS FOR A PROVIDER, by the app's own id for it — never the key itself: the client holds that.
+///
+///     new LlmKey { Id = "team-a", Client = new AnthropicClient { ApiKey = Secret.TeamAKey } }
+///
+/// A call names a key (`LlmCall.Key`) and is then served by this key's client alone: every model the router orders for
+/// it is sent through `Client` (or `Decider`), and the call never moves to another key or to a model's own client. The
+/// meter records the key's id on every row (`ModelCall.Account`) and charges the call to `key:<Id>`, so a budget on
+/// the key (`LlmBudget.Set("key", id, …)`) holds the calls made here and those recorded from elsewhere on it.
+public class LlmKey {
+  /// The app's id for the key — what a call names, what the meter records, the subject of the `key:` scope. Plain
+  /// text, at most 200 characters, never anything built from a secret.
+  public string Id = "";
+  /// Who serves text and tool calls on this key — the same client classes a model names, built on this key's secret.
+  public ILlmClient? Client;
+  /// Who serves typed decisions on it. Null: a decision is asked through `Client`.
+  public IDecisionModel? Decider;
+  /// The app's models this key may serve, by their names. Empty: all of them.
+  public List<string> Models = [];
+  /// How many calls may be on their way on this key at once. 0: no cap.
+  public int MaxConcurrent = 0;
+
+  // A setting is confined like a secret — its fields are not copied out — so what a record needs is answered here.
+  public string IdOf() { return Id; }
+  public bool Chats() { return Client != null; }
+  public bool Decides() { return Decider != null; }
+  public bool Serves(string model) { return Models.Count == 0 || Models.Contains(model); }
+  /// How a call on this key caches `providerModel` — its client's declaration (`ILlmClient.CachingOf`).
+  public LlmCaching CachingOf(string providerModel) { return Client == null ? new LlmCaching() : Client!.CachingOf(providerModel); }
+  /// The provider's own tools a call on this key runs on `providerModel` — its client's declaration (`ILlmClient.ServerToolsOf`).
+  public List<LlmServerToolKind> ServerToolsOf(string providerModel) { return Client == null ? [] : Client!.ServerToolsOf(providerModel); }
+  /// Whether a call on this key can send `providerModel` the provider's own tools `request` offers exactly as written — its
+  /// client's answer (`ILlmClient.SendsServerTools`). False with no client.
+  public bool SendsServerToolsOn(string providerModel, LlmRequest request) {
+    return Client != null && Client!.SendsServerTools(providerModel, request);
+  }
+  /// The files a call on this key hands `providerModel` to read — its client's declaration (`ILlmClient.FilesOf`).
+  public List<LlmBlockKind> FilesOf(string providerModel) { return Client == null ? [] : Client!.FilesOf(providerModel); }
+  /// The efforts a call on this key sends `providerModel` (`LlmRequest.Effort`), lowest first — its client's declaration
+  /// (`ILlmClient.EffortsOf`), as `LlmModel.Efforts()` answers for a model's own client. Empty: none, or no client.
+  public List<LlmEffort> EffortsOf(string providerModel) { return Client == null ? [] : Client!.EffortsOf(providerModel); }
+  /// Whether `providerModel` thinks on a call on this key — its client's declaration (`ILlmClient.Thinks`), as
+  /// `LlmModel.Thinks()` answers for a model's own client.
+  public bool Thinks(string providerModel) { return Client != null && Client!.Thinks(providerModel); }
+  public int Cap() { return MaxConcurrent; }
+
+  // ── the key ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /// The key a call that names none runs on — the app's `LlmSetup.DefaultKey`. A function of its own so a test can
+  /// answer it: `LlmKey.DefaultId.Stub(() => "own");`.
+  public static string DefaultId() { return App.Setting<LlmSetup>().DefaultKey; }
+
+  /// The key `id` names among the keys the app holds. Null when it holds none by that id.
+  public static LlmKey? HeldKey(string id) {
+    foreach (var k in App.Setting<LlmSetup>().Keys) { if (k.IdOf() == id) { return k; } }
+    return null;
+  }
+
+  /// ⭐ MAY THIS CALLER SPEND THE KEY `key`? Refused (`LlmKeyRefused`) when the app holds no key by that id, or when
+  /// somebody is signed in and the app's `UsesModelKey` says no. What `Llm.Complete` checks before every keyed call —
+  /// and what work that will run on a key checks before it starts (`AgentRef.WithKey`), so it is not refused halfway.
+  // SECURITY-INVARIANT(llm-a-key-is-spent-only-by-whom-the-app-lets): a signed-in caller's call runs on a key only when
+  // the app's `UsesModelKey` admits them for THAT key — checked here, before any hold, row or send, for a plain, a
+  // streamed and a decided call alike. Failure mode: a signed-in user of one product has the app run their work on
+  // another product's key, and that key's owner pays for it. Guarded by tests/calls.test.osy
+  // `a_signed_in_caller_spends_only_the_keys_the_app_lets_them`.
+  public static void RequireHeld(string key) {
+    if (HeldKey(key) == null) {
+      throw new LlmKeyRefused($"This app holds no model key '{key}'. A call runs on one of the keys the app holds "
+        + "(`LlmSetup.Keys`), by its id. Nothing was sent.") { Key = key };
+    }
+    if (Security.CurrentUserId != null && !UsesModelKey(key)) {
+      throw new LlmKeyRefused($"You may not spend the model key '{key}'. The app says who may: "
+        + "`policy UsesModelKey(string key) => …;`. Nothing was sent.") { Key = key };
+    }
+  }
+
+  /// The key a call runs on — the one it names, else the app's default, else none (the models' own clients) — checked
+  /// before anything is held or sent. A call is charged to a `key:` scope only by running on that key: one it names
+  /// itself for another key is refused.
+  public static LlmKey? ForCall(LlmCall call) {
+    var wanted = call.Key ?? DefaultId();
+    var own = wanted == "" ? "" : "key:" + wanted;
+    foreach (var s in call.Scopes) { RequireOwnKeyScope(LlmBudget.ScopeLine(s), own, wanted); }
+    foreach (var limit in call.Limits) { RequireOwnKeyScope(LlmBudget.ScopeLine(limit.Scope), own, wanted); }
+    if (wanted == "") { return null; }
+    RequireHeld(wanted);
+    return HeldKey(wanted);
+  }
+
+  /// The key a call that names none runs on — `ForCall` of such a call: the app's `DefaultKey`, checked as every call's key
+  /// is, else none. What each form 2.9 published without a key runs on, so none of them is a way round the default key.
+  internal static LlmKey? WhenNoneNamed() { return ForCall(new LlmCall()); }
+
+  public static void RequireOwnKeyScope(string scope, string own, string wanted) {
+    if (scope.StartsWith("key:") && scope != own) {
+      throw new LlmKeyRefused($"A call is charged to `{scope}` only by running on that key: name it with `LlmCall.Key`. "
+        + "Nothing was sent.") { Key = wanted };
+    }
+  }
+}

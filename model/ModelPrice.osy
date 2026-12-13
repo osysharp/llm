@@ -1,0 +1,108 @@
+namespace Osysharp.Llm;
+
+/// ⭐ THE PRICE BOOK: what a million tokens cost on one model, from a moment on. A new price is a new row — a call is
+/// priced by the row in force when it was made and keeps pointing at it, so a re-price never rewrites what was spent.
+public entity ModelPrice {
+  /// The app's name for the model.
+  [Required, Immutable, MaxLength(200), Index] string Model;
+  [Immutable] DateTime From = DateTime.UtcNow;
+  /// US dollars per million tokens.
+  [Immutable, Min(0)] decimal Input = 0;
+  [Immutable, Min(0)] decimal Output = 0;
+  [Immutable, Min(0)] decimal CacheRead = 0;
+  /// A million tokens written to the cache for the provider's short lifetime. Always stored: `Set` writes the
+  /// provider's own rate when not told (a row written before 3.11.0 holds `Input` there, as it was set then, and keeps it).
+  [Immutable, Min(0)] decimal CacheWrite = 0;
+  /// A million tokens written to the cache for the provider's long lifetime (Anthropic's hour). Null on a row set before
+  /// the price book kept it: twice `Input`.
+  [Immutable, Min(0)] decimal? CacheWriteHour;
+  /// US dollars per THOUSAND uses of the provider's web search, and of its web fetch.
+  [Immutable, Min(0)] decimal WebSearch = 0;
+  [Immutable, Min(0)] decimal WebFetch = 0;
+  /// ⭐ THE MODEL'S INPUT WINDOW from this row on, in tokens — not a price, kept here so the price book holds what a
+  /// model is (`InputWindowOf`). Null: the row says none, and the app's declaration or the provider answers.
+  [Immutable, Min(1)] int? InputWindow;
+
+  security {
+    allow read when UsesModels || ReadsModelUsage || ManagesModelSpend;
+    allow create when ManagesModelSpend;
+    deny create except via Set;
+  }
+
+  /// The price in force for `model` now: the latest row of the price book that has started, else the price the app
+  /// declared with the model.
+  public static LlmPricePoint InForce(string model) { return InForceAt(model, DateTime.UtcNow); }
+
+  /// The price that was in force for `model` at `at`: the latest row of the price book that had started by then, else
+  /// the price the app declares with the model.
+  public static LlmPricePoint InForceAt(string model, DateTime at) {
+    var row = ModelPrice.Where(p => p.Model == model && p.From <= at).OrderByDescending(p => p.From).FirstOrDefault();
+    if (row != null) {
+      // A row set before the price book kept a long write has none: twice its input, as it was priced then. A row that
+      // says no window leaves it to the app's declaration and the provider.
+      return new LlmPricePoint { Input = row.Input, Output = row.Output, CacheRead = row.CacheRead, CacheWrite = row.CacheWrite,
+                                 CacheWriteHour = row.CacheWriteHour ?? row.Input * 2,
+                                 WebSearch = row.WebSearch, WebFetch = row.WebFetch,
+                                 InputWindow = row.InputWindow ?? DeclaredInputWindowOf(model), Row = row.Id };
+    }
+    foreach (var m in App.Setting<LlmSetup>().Models) {
+      if (m.NameOf() == model) { return m.DeclaredPrice(); }
+    }
+    return new LlmPricePoint();
+  }
+
+  /// The input window the app's declaration of `model` (or its provider) says; 0 for a model the app does not declare.
+  public static int DeclaredInputWindowOf(string model) {
+    foreach (var m in App.Setting<LlmSetup>().Models) {
+      if (m.NameOf() == model) { return m.DeclaredInputWindow(); }
+    }
+    return 0;
+  }
+
+  /// ⭐ A MODEL'S INPUT WINDOW, in tokens: the most one request to `model` may hold, prompt and cache together — by the
+  /// app's name for it, or for a model only recorded here (`OutsideModelCall.Record`), the name it was recorded under. One
+  /// answer, from the first that says one: the price book's row in force (`Set(…, inputWindow:)`), the app's
+  /// declaration (`LlmPrice.InputWindow`), the provider (`ILlmClient.InputWindowOf`). 0: none of them says.
+  ///
+  ///     if (LlmRequest.EstimateTokens(request) > ModelPrice.InputWindowOf("Designer") * 0.8m) { /* summarise the oldest turns first */ }
+  public static int InputWindowOf(string model) { return InForce(model).InputWindow; }
+
+  /// From `from` on (now, when null), a million tokens on `model` cost this many US dollars. What is not said is read from
+  /// how the model's provider caches it (`LlmModel.Caching()`): a cached read (`cacheRead`) at its read factor of `input`,
+  /// a write for its short lifetime (`cacheWrite`) and for its long one (`cacheWriteHour`) at their write factors — exact on
+  /// every provider that declares them. A model the app does not declare, or one whose provider declares nothing, keeps the
+  /// conservative rates: reads at `input`, writes at 1.25 and 2 times it, never less than a provider may bill. A thousand
+  /// uses of the provider's web search (`webSearch`) and web fetch (`webFetch`) cost nothing unless said. Earlier calls keep
+  /// the price they were made at, and a row already in the price book keeps the prices it was written with.
+  ///
+  /// `inputWindow` is the model's input window in tokens (`InputWindowOf`): null keeps the one the row in force says, so a
+  /// new price does not lose it; 0 says none, leaving it to the app's declaration and the provider.
+  ///
+  /// A price that says all three cache rates reads nothing of the app's models, so it may be set anywhere in a unit of work
+  /// — before or after a change the app's models are read from (a model a person picks, kept as a row). One that leaves a
+  /// rate unsaid reads them (`app.Llm`); when they cannot be read then — they read a change not saved yet — it is refused
+  /// `ConflictException`, saying so, and nothing is written.
+  [Server, Authorize(ManagesModelSpend)]
+  public static void Set(string model, decimal input, decimal output, decimal? cacheRead = null, decimal? cacheWrite = null,
+                            DateTime? from = null, decimal webSearch = 0, decimal webFetch = 0, decimal? cacheWriteHour = null,
+                            int? inputWindow = null) {
+    if (model.Trim() == "") { throw new ValidationException("Name the model the price is for — the app's own name for it."); }
+    if (inputWindow != null && inputWindow! < 0) {
+      throw new ValidationException("A model's input window is a number of tokens: 0 to say none, or more.");
+    }
+    var caching = cacheRead == null || cacheWrite == null || cacheWriteHour == null ? LlmCaching.ToPrice(model) : new LlmCaching();
+    var starts = from ?? DateTime.UtcNow;
+    int? window = inputWindow;
+    if (window == null) {
+      var inForce = ModelPrice.Where(p => p.Model == model && p.From <= starts).OrderByDescending(p => p.From).FirstOrDefault();
+      window = inForce == null ? null : inForce.InputWindow;
+    }
+    if (window != null && window! == 0) { window = null; }
+    new ModelPrice {
+      Model = model, From = starts, Input = input, Output = output,
+      CacheRead = cacheRead ?? caching.DefaultCacheRead(input), CacheWrite = cacheWrite ?? caching.DefaultCacheWrite(input),
+      CacheWriteHour = cacheWriteHour ?? caching.DefaultCacheWriteLong(input),
+      WebSearch = webSearch, WebFetch = webFetch, InputWindow = window,
+    };
+  }
+}

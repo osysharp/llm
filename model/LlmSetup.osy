@@ -1,0 +1,51 @@
+namespace Osysharp.Llm;
+
+/// How this app calls models — `app.Llm = new LlmSetup { … };`.
+[AppSetting("Llm")]
+public class LlmSetup {
+  /// Every model the app may serve with. A call can never reach one that is not here.
+  public List<LlmModel> Models = [];
+  /// The model a call gets when it asks for none and there is no router — by `Name`. Empty: the first in `Models`.
+  public string Default = "";
+  /// Which model serves which call, and in what order the others are tried when it fails. Null: every call goes to the
+  /// model it asked for, or to `Default`, and nothing is tried after it.
+  public ILlmRouter? Router;
+  /// How long a reservation holds a budget's room for a call that never reported back (a process that died mid-call).
+  public TimeSpan HoldFor = TimeSpan.FromMinutes(10);
+  /// The keys the app holds, each by its own id (`LlmKey`). A call names one with `LlmCall.Key`.
+  public List<LlmKey> Keys = [];
+  /// The key a call that names none runs on, by its id. "": such a call is served by the model's own `Client`.
+  public string DefaultKey = "";
+  /// ⭐ WHICH PROVIDER MODELS A CALL MAY BE SENT TO — an organisation's lock (ORGPOL OP-FP2). Entries are separated by
+  /// commas or white space; each is a provider's id for a model (`claude-haiku-4-5`, what `LlmModel.Model` says) or a
+  /// prefix ending in `*` (`claude-haiku-*`). Compared exactly, case and all. Empty: any model. A candidate outside it
+  /// is never sent — whatever the app's router ordered — and a call with no candidate inside it is refused
+  /// (`PolicyRefused`, key `Osysharp.Llm.LlmSetup.AllowedModels`).
+  [OrgPolicy(OrgPolicyMode.Lock, Name = "Models a call may be sent to", Area = OrgPolicyArea.Models)] public string AllowedModels = "";
+  /// ⭐ THE MOST TOKENS THE APP'S CALLS MAY USE IN ONE CALENDAR MONTH (UTC) — an organisation's range (ORGPOL OP-FP2):
+  /// prompt, answer and cache tokens as the provider reports them, counted in `LlmOrgUsage`. A call that could take
+  /// the month past it is refused before anything is sent (`PolicyRefused`, key `Osysharp.Llm.LlmSetup.MonthlyTokens`).
+  /// Always the ceiling — never "0 means none" — so an app's own value is held inside the organisation's range; the
+  /// default is as good as none.
+  [OrgPolicy(OrgPolicyMode.Range, Name = "Monthly model tokens", Area = OrgPolicyArea.Models)] public long MonthlyTokens = 9000000000000000000;
+  /// ⭐ A MODEL REQUEST WITH TOOLS ONLY FROM THE AGENTS KIT — an organisation's lock (ORGPOL OP-FP3b-2). When it is on, a
+  /// call whose `LlmRequest.Tools` is not empty is refused (`PolicyRefused`, key
+  /// `Osysharp.Llm.LlmSetup.ToolsOnlyThroughAgents`) unless the code asking is `Osysharp.Agents`'s own — never the app's,
+  /// another package's, or the app's code the agents kit called back into. So an app cannot run its own tool loop through
+  /// this kit: it gives the work to an agent (`Agents.Of<T>().Do(skill, input)`). A call without tools is never affected.
+  /// Not refused: a typed answer (`Llm.Extract`, `Llm.Decide`, `OutputSchemaJson`) or text the app acts on, and a direct
+  /// call to the provider's host unless the organisation leaves that host to its provider kit. Off, until the
+  /// organisation locks it on.
+  [OrgPolicy(OrgPolicyMode.Lock, Name = "Model tools only through agents", Area = OrgPolicyArea.Agents)] public bool ToolsOnlyThroughAgents = false;
+  /// ⭐ WHETHER A MODEL MAY USE ITS PROVIDER'S OWN WEB TOOLS — web search, web fetch (`LlmRequest.ServerTools`). An
+  /// organisation's lock: the provider reaches the web for the app, so it is outbound access the organisation governs.
+  /// Off, a request that offers one is refused before anything is sent (`PolicyRefused`, key
+  /// `Osysharp.Llm.LlmSetup.ProviderWebTools`). On, until the organisation locks it off.
+  [OrgPolicy(OrgPolicyMode.Lock, Name = "Model web search and fetch", Area = OrgPolicyArea.Models)] public bool ProviderWebTools = true;
+  /// ⭐ THE DOMAINS A PROVIDER'S WEB TOOLS MAY REACH — an organisation's lock. Entries are separated by commas or white
+  /// space; each a domain (`example.com`, which covers its subdomains), optionally with a path (`example.com/docs`).
+  /// Empty: any domain. Set, every web tool is sent with `allowed_domains` inside it: an app's own `AllowedDomains`
+  /// narrow it, and the app can never widen it — a request whose tools would be left with no domain is refused
+  /// (`PolicyRefused`, key `Osysharp.Llm.LlmSetup.ProviderWebDomains`).
+  [OrgPolicy(OrgPolicyMode.Lock, Name = "Domains model web tools may reach", Area = OrgPolicyArea.Models)] public string ProviderWebDomains = "";
+}

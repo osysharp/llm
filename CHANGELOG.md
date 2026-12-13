@@ -1,5 +1,123 @@
 # Osysharp.Llm — changes
 
+## 5.0.0
+- Grouped into classes (`osy restructure`). Calls move:
+  - `Admit(…)` → `LlmWalk.Admit(…)`
+  - `AllowedModelsInForce()` → `LlmModel.AllowedInForce()`
+  - `AppDomains(…)` → `LlmServerTool.AppDomains(…)`
+  - `BrokenStreamSettled(…)` → `LlmWalk.BrokenStreamSettled(…)`
+  - `BudgetChangeReason(…)` → `LlmBudget.ChangeReason(…)`
+  - `BudgetSentence(…)` → `LlmHold.BudgetSentence(…)`
+  - `BudgetsOf(…)` → `LlmBudget.CoveringScopes(…)`
+  - `CacheOrderProblem(…)` → `LlmRequest.CacheOrderProblem(…)`
+  - `CachePieces(…)` → `LlmCachePiece.InRequest(…)`
+  - `CachingOn(…)` → `LlmCaching.ForModel(…)`
+  - `CachingToPrice(…)` → `LlmCaching.ToPrice(…)`
+  - `Capitalised(…)` → `LlmRequest.Capitalised(…)`, now internal: the kit's own helper
+  - `ChatsOn(…)` → `LlmModel.ChatsOn(…)`
+  - `Clamp01(…)` → `LlmResponse.Clamp01(…)`, now internal: the kit's own helper
+  - `ClientOn(…)` → `LlmModel.ClientOn(…)`
+  - `CompleteWith(…)` → `Llm.CompleteWith(…)`
+  - `CostMicros(…)` → `LlmPricePoint.CostMicros(…)`
+  - `CurrentRequester()` → `ModelCall.CurrentRequester()`
+  - `DecideWith(…)` → `Llm.DecideWith(…)`
+  - `DeciderOn(…)` → `LlmModel.DeciderOn(…)`
+  - `DecidesOn(…)` → `LlmModel.DecidesOn(…)`
+  - `DecisionChatRequest(…)` → `LlmRequest.DecisionChatRequest(…)`
+  - `DecisionFrom(…)` → `LlmResponse.DecisionFrom(…)`
+  - `DeclaredInputWindowOf(…)` → `ModelPrice.DeclaredInputWindowOf(…)`
+  - `Declares(…)` → `LlmTaskFacts.Declares(…)`
+  - `DefaultModelKey()` → `LlmKey.DefaultId()`
+  - `Dollars(…)` → `LlmSpend.Dollars(…)`
+  - `DomainEntries(…)` → `LlmServerTool.DomainEntries(…)`
+  - `DomainIsWellFormed(…)` → `LlmServerTool.DomainIsWellFormed(…)`
+  - `DomainLine(…)` → `LlmServerTool.DomainLine(…)`
+  - `DomainWithin(…)` → `LlmServerTool.DomainWithin(…)`
+  - `DomainsBothAllow(…)` → `LlmServerTool.DomainsBothAllow(…)`
+  - `EstimateTokens(…)` → `LlmRequest.EstimateTokens(…)`
+  - `EveryModelIsScripted()` → `ScriptedModel.EveryModelIsScripted()`
+  - `ExtractJson(…)` → `Llm.ExtractJson(…)`
+  - `ExtractJsonFrom(…)` → `Llm.ExtractJsonFrom(…)`
+  - `ExtractJsonFromFile(…)` → `Llm.ExtractJsonFromFile(…)`
+  - `FactsOf(…)` → `LlmTaskFacts.ForRequest(…)`
+  - `Failed(…)` → `LlmWalk.Failed(…)`
+  - `ForgetModelCallRequester(…)` → `ModelCall.ForgetRequester(…)`
+  - `ForgetModelCallsBefore(…)` → `ModelCall.ForgetBefore(…)`
+  - `GenerationIsOn()` → `Llm.GenerationIsOn()`
+  - `GiveBackOrgTokens(…)` → `LlmOrgUsage.GiveBack(…)`
+  - `HeldKey(…)` → `LlmKey.HeldKey(…)`
+  - `HostOf(…)` → `LlmServerTool.HostOf(…)`
+  - `InputWindowOf(…)` → `ModelPrice.InputWindowOf(…)`
+  - `IsJson(…)` → `LlmResponse.IsJson(…)`
+  - `IsProvidersOwn(…)` → `LlmContentBlock.IsProvidersOwn(…)`
+  - `JsonIn(…)` → `LlmResponse.JsonIn(…)`
+  - `KeyFor(…)` → `LlmKey.ForCall(…)`
+  - `LastModelMessage(…)` → `LlmMessage.LastFromModel(…)`
+  - `LimitSentence(…)` → `LlmHold.LimitSentence(…)`
+  - `MeterScopeKinds()` → `ModelCall.MeterScopeKinds()`
+  - `MillisSince(…)` → `LlmWalk.MillisSince(…)`, now internal: the kit's own helper
+  - `ModelAllowedByOrganization(…)` → `LlmModel.AllowedByOrganization(…)`
+  - `ModelCallsInFlightFor(…)` → `ModelCall.InFlightFor(…)`
+  - `ModelIsOnTheList(…)` → `LlmModel.IsOnTheList(…)`
+  - `ModelNamed(…)` → `LlmModel.Named(…)`
+  - `MonthlyTokensInForce()` → `LlmOrgUsage.MonthlyTokensInForce()`
+  - `NoneServed(…)` → `LlmWalk.NoneServed(…)`
+  - `OutputBound(…)` → `LlmModel.OutputBound(…)`
+  - `PeriodOf(…)` → `LlmBudget.PeriodOf(…)`
+  - `PriceAt(…)` → `ModelPrice.InForceAt(…)`
+  - `PriceOf(…)` → `ModelPrice.InForce(…)`
+  - `PricedAt(…)` → `LlmPricePoint.PricedAt(…)`
+  - `ProviderCallsWaiting(…)` → `LlmContentBlock.ProviderCallsWaiting(…)`
+  - `ProviderWebDomainsInForce()` → `LlmServerTool.WebDomainsInForce()`
+  - `ProviderWebToolsInForce()` → `LlmServerTool.WebToolsInForce()`
+  - `ReadsTheFiles(…)` → `LlmWalk.ReadsTheFiles(…)`
+  - `RecordOutsideModelCall(…)` → `OutsideModelCall.Record(…)`
+  - `RefuseOutsideTheList(…)` → `LlmModel.RefuseOutsideTheList(…)`
+  - `RemoveBudget(…)` → `LlmBudget.Withdraw(…)`
+  - `RequestOf(…)` → `LlmRequest.FromPrompt(…)`
+  - `RequireGeneration()` → `Llm.RequireGeneration()`
+  - `RequireModelKey(…)` → `LlmKey.RequireHeld(…)`
+  - `RequireOwnKeyScope(…)` → `LlmKey.RequireOwnKeyScope(…)`
+  - `RequireServerToolsAllowed(…)` → `LlmServerTool.RequireAllowed(…)`
+  - `RequireWaitingCallsGoOn(…)` → `LlmServerTool.RequireWaitingCallsGoOn(…)`
+  - `RequireWaitingCallsOffered(…)` → `LlmServerTool.RequireWaitingCallsOffered(…)`
+  - `ReservedInputTokens(…)` → `LlmWalk.ReservedInputTokens(…)`
+  - `ReservedOutputTokens(…)` → `LlmWalk.ReservedOutputTokens(…)`
+  - `ReservedPrice(…)` → `LlmPricePoint.ReservedPrice(…)`
+  - `ResultOf(…)` → `LlmServerTool.ResultOf(…)`
+  - `RouteFor(…)` → `LlmTaskFacts.RouteFor(…)`
+  - `RouteOnModels(…)` → `LlmTaskFacts.RouteOnModels(…)`
+  - `RouteOrRefuse(…)` → `LlmTaskFacts.RouteOrRefuse(…)`
+  - `RunKind(…)` → `LlmCall.RunKind(…)`
+  - `RunScope(…)` → `LlmCall.RunScope(…)`
+  - `RunScopes()` → `LlmCall.RunScopes()`
+  - `RunsTheServerTools(…)` → `LlmWalk.RunsTheServerTools(…)`
+  - `Saw(…)` → `LlmStreamSeen.Saw(…)`, internal: the stream's own count
+  - `ScopeLine(…)` → `LlmBudget.ScopeLine(…)`
+  - `ScopesOf(…)` → `LlmCall.ScopesOf(…)`
+  - `ScriptedAnswer(…)` → `ScriptedModel.AnswerFor(…)`
+  - `ScriptedDecision(…)` → `ScriptedModel.DecisionFor(…)`
+  - `ScriptedStreamEnding(…)` → `ScriptedModel.StreamEnding(…)`
+  - `Served(…)` → `LlmWalk.Served(…)`
+  - `SetBudget(…)` → `LlmBudget.Set(…)`
+  - `SetModelPrice(…)` → `ModelPrice.Set(…)`
+  - `SpentAgainst(…)` → `LlmAllowance.SpentAgainst(…)`
+  - `SpentFromOutsideIn(…)` → `LlmSpend.SpentFromOutsideIn(…)`
+  - `SpentIn(…)` → `LlmSpend.SpentIn(…)`
+  - `SpentOn(…)` → `ModelCall.SpentOn(…)`
+  - `StabilityRank(…)` → `LlmCachePiece.StabilityRank(…)`
+  - `StepDownOrStop(…)` → `LlmTaskFacts.StepDownOrStop(…)`
+  - `StreamOf(…)` → `LlmModel.StreamOf(…)`
+  - `StreamWith(…)` → `Llm.StreamWith(…)`
+  - `TextOf(…)` → `LlmResponse.TextOf(…)`
+  - `ToolOfAWaitingCall(…)` → `LlmServerTool.ToolOfAWaitingCall(…)`
+  - `ToolsOnlyThroughAgentsInForce()` → `LlmToolDefinition.OnlyThroughAgentsInForce()`
+  - `WalkFor(…)` → `LlmWalk.ForRequest(…)`
+  - `WindowsForTheRouter()` → `LlmTaskFacts.WindowsForTheRouter()`
+  - `WorkflowScope(…)` → `LlmCall.WorkflowScope(…)`
+- Published tools, actions and actors keep their names: what calls them by name is unchanged.
+- A project moves when it bumps the kit: `use Osysharp.Llm@5;`, then the calls above.
+
 ## 4.9.0
 - `ILlmClient.SendsServerTools(model, request)`: whether a provider can send `model` the provider's own tools a request
   offers exactly as written — each kind and each list of domains the organization's floor wrote onto it. A provider whose

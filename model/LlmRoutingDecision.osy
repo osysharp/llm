@@ -1,0 +1,23 @@
+namespace Osysharp.Llm;
+
+/// ⭐ THE DECISION: an ORDERED candidate list, what was rejected and why, or a denial.
+///
+/// The order is also the FALLBACK order: when the first candidate's provider fails, the call moves to the second, and
+/// never to a model that is not on the list.
+///
+/// ⛔ AN EMPTY CANDIDATE LIST IS A DENIAL WITH A REASON, NEVER A SILENT DOWNGRADE. A task no admissible model can
+/// serve must fail loudly, because the alternative — quietly serving it with something the policy excluded — is the
+/// failure the policy existed to prevent.
+public class LlmRoutingDecision {
+  /// Candidates, best first, by the app's names for them. Empty when `Denial` is set, and never both.
+  public List<string> Ordered = [];
+
+  /// Candidates considered and dropped, each with the reason it was dropped.
+  public List<LlmRejection> Rejected = [];
+
+  /// Set when nothing was admissible, saying why in a sentence a developer can act on. Null otherwise.
+  public string? Denial;
+
+  /// What decided this — the router's own rule id. Recorded so a decision can be attributed to the thing that made it.
+  public string RuleId = "";
+}

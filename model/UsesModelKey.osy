@@ -1,0 +1,6 @@
+namespace Osysharp.Llm;
+
+/// ⭐ WHICH OF THE APP'S MODEL KEYS A SIGNED-IN CALLER MAY SPEND (`LlmCall.Key`, `AgentRef.WithKey`), by the app's id
+/// for the key. Everyone, until the app says: `policy UsesModelKey(string key) => ModelKey.Any(k => k.Id.ToString() == key
+/// && MemberOf(k.Product));`. App code with nobody signed in chooses any key the app holds.
+virtual policy UsesModelKey(string key) => true;

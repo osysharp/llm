@@ -1,0 +1,16 @@
+namespace Osysharp.Llm;
+
+// The organisation's floor under every model call (ORGPOL OP-FP2): which provider models a call may be sent to
+// (`LlmSetup.AllowedModels`, a lock) and how many tokens the app's calls may use in a month (`LlmSetup.MonthlyTokens`,
+// a range). Both are read through `App.Setting<LlmSetup>()`, which gives the organisation's value whatever the app
+// assigned; both are judged at each candidate's admission, after the app's router has ordered the candidates.
+
+/// What the month's count answered a reservation (ORGPOL OP-FP2b): taken or not, and what the month stood at.
+public class LlmOrgReservation {
+  public bool Taken = false;
+  /// The tokens the month had counted before this call, and the ceiling it was judged against.
+  public long Used = 0;
+  public long Ceiling = 0;
+  /// The month the room was taken in: the call settles there, whenever it is answered.
+  public DateOnly Month;
+}

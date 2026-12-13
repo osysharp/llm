@@ -1,0 +1,10 @@
+namespace Osysharp.Llm;
+
+/// A call was refused because a budget had no room for it.
+[Event("Model budget spent")]
+public sealed class LlmBudgetSpent {
+  public string Scope = "";
+  public string Subject = "";
+  public LlmBudgetWindow Window = LlmBudgetWindow.Day;
+  public long LimitMicros = 0;
+}

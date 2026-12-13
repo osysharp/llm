@@ -1,0 +1,8 @@
+namespace Osysharp.Llm;
+
+/// Why one candidate did not survive. The point of recording it: *"why did this go to the expensive model in March"*
+/// is answerable from stored reasons, rather than by re-deriving intent from a log line.
+public class LlmRejection {
+  public string Model = "";
+  public string Reason = "";
+}

@@ -1,0 +1,13 @@
+namespace Osysharp.Llm;
+
+// Structured answers — a value of a known shape out of a model: extraction (`Llm.Extract<T>`) and typed decisions
+// (`Llm.Decide<T>`).
+
+/// What a typed decision answered, and what it took.
+public class LlmDecided {
+  public LlmDecision Decision = new LlmDecision();
+  /// The model that decided, by the app's name.
+  public string Model = "";
+  public long CostMicros = 0;
+  public Guid Call;
+}

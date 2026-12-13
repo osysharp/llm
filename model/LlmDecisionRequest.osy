@@ -1,0 +1,13 @@
+namespace Osysharp.Llm;
+
+/// One typed decision asked of a model: some state in, a value of a known shape out, with how sure the model is.
+public class LlmDecisionRequest {
+  /// The model to serve with — the provider's own id, already decided, as for `LlmRequest.Model`.
+  public string Model = "";
+  /// What is being decided, in a sentence — "Which queue should this message go to?". May be empty: the shape says it.
+  public string Question = "";
+  /// The state to decide from: free text, or a JSON document.
+  public string Input = "";
+  /// The JSON Schema of the value to return — an enum, a number, a record.
+  public string SchemaJson = "";
+}

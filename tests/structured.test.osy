@@ -8,7 +8,7 @@ using SeedBank;
 [Test(Bank)]
 [runas(Ines)]
 void extract_holds_the_model_to_the_types_own_schema_and_reads_its_answer_as_the_type() {
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     new Heard { What = "schema", About = request.OutputSchemaJson ?? "" };
     new Heard { What = "system", About = request.SystemPrompt ?? "" };
     return Scripted.Text("{\"Species\":\"Phaseolus vulgaris\",\"HarvestYear\":2024,\"Grams\":412.5,\"Organic\":true}");
@@ -36,7 +36,7 @@ void extract_holds_the_model_to_the_types_own_schema_and_reads_its_answer_as_the
 [Test(Bank)]
 [runas(Ines)]
 void a_file_is_read_by_the_same_schema_a_pdf_as_a_document_and_a_photo_as_an_image() {
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     var first = request.Messages[0].Content[0];
     new Heard { What = "block", About = first.Kind.ToString() + " " + (first.MediaType ?? "") + " " + (first.DataBase64 ?? "") };
     new Heard { What = "schema", About = request.OutputSchemaJson ?? "" };
@@ -68,7 +68,7 @@ void a_file_no_model_reads_is_refused_before_anything_is_sent() {
 [Test(Bank)]
 [runas(Ines)]
 void an_answer_wrapped_in_a_code_fence_or_in_words_is_still_read() {
-  ScriptedAnswer.Stub((model, request) =>
+  ScriptedModel.AnswerFor.Stub((model, request) =>
     Scripted.Text("Here it is:\n```json\n{\"Species\":\"Pisum sativum\",\"HarvestYear\":2023,\"Grams\":90,\"Organic\":false}\n```"));
   Assert.Equal("Pisum sativum", FactsOfNote("90 g of peas from 2023.").Species);
   Assert.Equal(1, ModelCall.Count());
@@ -77,7 +77,7 @@ void an_answer_wrapped_in_a_code_fence_or_in_words_is_still_read() {
 [Test(Bank)]
 [runas(Ines)]
 void an_answer_that_is_not_the_shape_is_sent_back_once_and_the_repair_is_a_step_of_its_own() {
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     // The first answer is prose. The second time the request carries it back, with what was wrong.
     if (request.Messages.Count == 1) { return Scripted.Text("It looks like beans from 2024, about 400 grams."); }
     return Scripted.Text("{\"Species\":\"beans\",\"HarvestYear\":2024,\"Grams\":400,\"Organic\":false}");
@@ -100,7 +100,7 @@ void an_answer_that_is_not_the_shape_is_sent_back_once_and_the_repair_is_a_step_
 [Test(Bank)]
 [runas(Ines)]
 void an_answer_that_is_twice_not_the_shape_is_a_failure_the_caller_can_tell_apart() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("I could not find any seed in this note."));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("I could not find any seed in this note."));
   var unreadable = Assert.Throws<LlmAnswerUnreadable>(() => FactsOfNote("Thank you for the calendar!"));
   Assert.Contains("I could not find any seed", unreadable.Message);
   Assert.Equal(2, ModelCall.Count());
@@ -111,7 +111,7 @@ void an_answer_that_is_twice_not_the_shape_is_a_failure_the_caller_can_tell_apar
 [Test(Bank)]
 [runas(Ines)]
 void a_decision_goes_to_the_model_built_for_it_and_comes_back_typed_with_its_confidence() {
-  ScriptedDecision.Stub((model, request) => {
+  ScriptedModel.DecisionFor.Stub((model, request) => {
     new Heard { What = "decided", About = model + " " + request.Model + " " + request.Question + " " + request.SchemaJson };
     return Scripted.Decision("\"Test\"", 0.93m, 400);
   });
@@ -139,8 +139,8 @@ void a_decision_goes_to_the_model_built_for_it_and_comes_back_typed_with_its_con
 [Test(Bank)]
 [runas(Ines)]
 void when_the_decision_model_is_down_a_chat_model_decides_and_says_its_confidence_is_its_own() {
-  ScriptedDecision.Stub((model, request) => { throw new ExternalServiceException("scripted-sorter is down"); });
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.DecisionFor.Stub((model, request) => { throw new ExternalServiceException("scripted-sorter is down"); });
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     new Heard { What = "schema", About = request.OutputSchemaJson ?? "" };
     return Scripted.Text("{\"value\":\"AskGrower\",\"confidence\":0.6}", 500, 20);
   });
@@ -168,8 +168,8 @@ void when_the_decision_model_is_down_a_chat_model_decides_and_says_its_confidenc
 [Test(Bank)]
 [runas(Ines)]
 void a_chat_model_that_decides_is_settled_for_its_cache_reads_and_writes() {
-  ScriptedDecision.Stub((model, request) => { throw new ExternalServiceException("scripted-sorter is down"); });
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.DecisionFor.Stub((model, request) => { throw new ExternalServiceException("scripted-sorter is down"); });
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     var answer = Scripted.Text("{\"value\":\"Test\",\"confidence\":0.7}", 500, 20);
     answer.CacheReadTokens = 2000;
     answer.CacheCreationTokens = 1000;
@@ -185,8 +185,8 @@ void a_chat_model_that_decides_is_settled_for_its_cache_reads_and_writes() {
 [Test(Bank)]
 [runas(Ines)]
 void a_chat_model_that_does_not_answer_with_the_decision_is_passed_over_like_a_provider_that_failed() {
-  ScriptedDecision.Stub((model, request) => { throw new ExternalServiceException("scripted-sorter is down"); });
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("Probably worth testing, I would say."));
+  ScriptedModel.DecisionFor.Stub((model, request) => { throw new ExternalServiceException("scripted-sorter is down"); });
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("Probably worth testing, I would say."));
   var fault = Assert.Throws<ExternalServiceException>(() => Judge("Dwarf beans, 2024."));
   Assert.Contains("did not answer with the decision document", fault.Message);
   Assert.Equal(2, ModelCall.Count(c => c.Outcome == ModelCallOutcome.Failed));
@@ -195,7 +195,7 @@ void a_chat_model_that_does_not_answer_with_the_decision_is_passed_over_like_a_p
 [Test(Bank)]
 [runas(Ines)]
 void a_decision_may_be_a_record_as_well_as_a_choice() {
-  ScriptedDecision.Stub((model, request) =>
+  ScriptedModel.DecisionFor.Stub((model, request) =>
     Scripted.Decision("{\"Species\":\"Avena sativa\",\"HarvestYear\":2022,\"Grams\":1200,\"Organic\":true}", 0.71m));
   var d = await Llm.Decide<LotFacts>("1.2 kg organic oats, 2022.");
   Assert.Equal("Avena sativa", d.Value.Species);

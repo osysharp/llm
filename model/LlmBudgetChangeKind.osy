@@ -1,0 +1,9 @@
+namespace Osysharp.Llm;
+
+/// What a change did to a budget (`LlmBudgetChange.Kind`).
+public enum LlmBudgetChangeKind {
+  /// Made, or its limit, step-down or warning share set again (`LlmBudget.Set`).
+  Set,
+  /// Taken away, with what was counted against it (`LlmBudget.Withdraw`).
+  Removed,
+}

@@ -1,0 +1,7 @@
+namespace Osysharp.Llm;
+
+// Routing — what a ROUTER implements to decide which model serves which call, the facts it decides from, and the
+// decision it answers with.
+
+/// The kind of work a model is being asked to do — what quality floors and tiers are declared per.
+public enum LlmTaskKind { Extract, Summarize, Transform, Code, Reason, Converse, Classify, Generate, Decide }

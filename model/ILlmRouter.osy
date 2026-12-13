@@ -1,0 +1,20 @@
+namespace Osysharp.Llm;
+
+/// ⭐ WHAT A MODEL ROUTER IMPLEMENTS — the ONE place that decides which model serves which call. An app names one:
+/// `app.Llm = new LlmSetup { Router = new CostTieredRouter { … }, … };`
+///
+/// ⛔ `Route` MUST BE PURE: no outbound call, no data read, no data write, no clock. Two guarantees rest on that:
+///      · SHADOW ROUTING — replay stored facts against a candidate policy and compare the decisions — is only possible
+///        if the decision is a function of the facts.
+///      · REPRODUCTION — the same facts, the same policy version, forever the same decision — is what makes
+///        *"why did this call cost that"* answerable a quarter later.
+///    A router that needs to know something must be CONFIGURED with it (a field on the class, set where it is named),
+///    not go and look it up while deciding.
+///
+/// ⚠ TWO RULES ARE NOT NEGOTIABLE:
+///   · THE NARROWING RULE — a call site may choose among the models the app admits; it may never add one.
+///   · DENY-BY-DEFAULT — no admissible candidate means a denial carrying a reason, never a quiet substitution.
+public interface ILlmRouter {
+  /// Decide which model serves this call. Pure: a function of `facts` and whatever this router was configured with.
+  LlmRoutingDecision Route(LlmTaskFacts facts);
+}

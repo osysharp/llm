@@ -1,0 +1,30 @@
+namespace Osysharp.Llm;
+
+// The contract a MODEL PROVIDER implements — Anthropic, OpenAI, Gemini, a self-hosted endpoint, your own gateway — and
+// the plain data that crosses it: a request in, a response or a stream of events out.
+//
+// ⚠ EVERYTHING HERE IS A WIRE CONTRACT. A block carries a `Kind` and the fields that kind uses, the way every
+// provider's own JSON does, rather than a class hierarchy: what crosses to a provider is plain data.
+
+/// What one block of a message IS. The discriminator: each kind uses some of the fields below and leaves the rest null.
+public enum LlmBlockKind {
+  /// Plain text. Uses `Text`.
+  Text,
+  /// An image the model is asked to LOOK at. Uses `MediaType` and `DataBase64`.
+  Image,
+  /// The model asking for a tool to be run. Uses `ToolUseId`, `ToolName` and `InputJson`.
+  ToolUse,
+  /// The answer to one of those. Uses `ToolUseId`, `ResultJson` and `IsError`.
+  ToolResult,
+  /// A document the model is asked to READ — a PDF. Uses `MediaType` (`application/pdf`) and `DataBase64`.
+  Document,
+  /// The model using one of the PROVIDER's own tools (`LlmRequest.ServerTools`) — a web search, a web fetch — which the
+  /// provider runs itself. Uses `ToolUseId`, `ToolName`, `InputJson` and `ProviderJson`. Nothing for the app to run.
+  ServerToolUse,
+  /// What the provider's own tool found. Uses `ToolUseId`, `ToolName` (the provider's kind of result, as
+  /// `web_search_tool_result`) and `ProviderJson`.
+  ServerToolResult,
+  /// ⚑ OPAQUE: the model's thinking, as the provider hands it back — sealed with its signature. Uses `ProviderJson`, and
+  /// `Text` when the provider shows a summary (often empty). Never edited; sent back as it came.
+  Thinking,
+}

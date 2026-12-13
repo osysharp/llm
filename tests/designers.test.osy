@@ -16,7 +16,7 @@ principal Dana => Keeper.Single(k => k.Name == "Dana");
 
 /// One call by the curator — 1000 tokens in, 200 out on the small model: 2000 millionths — and the lot it was for.
 void OneCallForTheLot() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("Early beans.", 1000, 200));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("Early beans.", 1000, 200));
   runas (Ines) { Summarise("beans"); UnitOfWork.Commit(); }
   runas (Tove) {
     new LotCall { Lot = SeedLot.Single(l => l.Code == "A1"), Call = ModelCall.Single() };
@@ -125,8 +125,8 @@ void a_designer_reads_no_cost_on_a_live_page_nor_in_what_it_is_pushed() {
 
 [Test(Studio)]
 void a_designers_calls_are_held_and_settled_at_what_they_really_cost() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
-  runas (Tove) { SetBudget("app", "", LlmBudgetWindow.Day, 0.01m); UnitOfWork.Commit(); }      // a cent a day
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
+  runas (Tove) { LlmBudget.Set("app", "", LlmBudgetWindow.Day, 0.01m); UnitOfWork.Commit(); }      // a cent a day
 
   runas (Dana) {
     Summarise("beans");       // reserves 5012 of 10000, costs 2000
@@ -137,15 +137,15 @@ void a_designers_calls_are_held_and_settled_at_what_they_really_cost() {
     Assert.Equal(4000, refused.LeftMicros);
     Assert.Equal(0, MeterTotal());
     // The meter's own figure reads as its caller does — she is told nothing of the cost there either.
-    Assert.Equal(0m, SpentOn("app:"));
+    Assert.Equal(0m, ModelCall.SpentOn("app:"));
   }
   runas (Tove) {
     var spend = LlmSpend.Single();
     Assert.Equal(6000, spend.SpentMicros);
     Assert.Equal(3, spend.Calls);
-    Assert.Equal(0.006m, SpentIn("app", "", LlmBudgetWindow.Day));
+    Assert.Equal(0.006m, LlmSpend.SpentIn("app", "", LlmBudgetWindow.Day));
     Assert.Equal(6000, MeterTotal());
-    Assert.Equal(0.006m, SpentOn("app:"));
+    Assert.Equal(0.006m, ModelCall.SpentOn("app:"));
   }
 }
 
@@ -154,7 +154,7 @@ void a_designers_calls_are_held_and_settled_at_what_they_really_cost() {
 // way — still reads the real figure, so nothing the kit counts that way goes to 0.
 [Test(Studio)]
 void code_that_runs_as_the_app_reads_what_a_call_held_past_the_apps_mask() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("Early beans.", 1000, 200));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("Early beans.", 1000, 200));
   runas (Ines) {
     Summarise("beans");
     Assert.True(Security.IsMasked(ModelCall.Single().ReservedMicros));     // the curator is not the treasurer

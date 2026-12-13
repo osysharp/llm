@@ -1,0 +1,16 @@
+namespace Osysharp.Llm;
+
+/// Whether one candidate may be called, and the record its attempt is written from.
+class LlmAdmission {
+  public bool Proceed = false;
+  /// Room was held for it and must be settled, whatever becomes of the attempt.
+  public bool Held = false;
+  public ModelCallOpening Opening = new ModelCallOpening();
+  public LlmPricePoint Price = new LlmPricePoint();
+  /// The budget that refused, when one did.
+  public LlmHoldResult Refused = new LlmHoldResult();
+  /// The tokens reserved for it against the organisation's month (ORGPOL OP-FP2b), and the month — settled when it is
+  /// answered, given back when nothing was sent, kept when its stream is walked away from.
+  public long OrgReserved = 0;
+  public DateOnly? OrgMonth;
+}

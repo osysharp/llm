@@ -1,0 +1,11 @@
+namespace Osysharp.Llm;
+
+/// A budget has passed its warning share for this period. Raised once per budget, subject and period.
+[Event("Model budget nearly spent")]
+public sealed class LlmBudgetNearlySpent {
+  public string Scope = "";
+  public string Subject = "";
+  public LlmBudgetWindow Window = LlmBudgetWindow.Day;
+  public long SpentMicros = 0;
+  public long LimitMicros = 0;
+}

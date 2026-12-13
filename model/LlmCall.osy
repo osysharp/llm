@@ -1,0 +1,105 @@
+namespace Osysharp.Llm;
+
+// The call path — the one road every model call takes: the AI switch, the router, a reservation against every budget
+// the call falls under, the provider, the next candidate when one fails, and a meter row for each attempt.
+
+// Every kind of call — a plain one, a streamed one, a decision — walks the router's candidates the same way: admit one
+// (a ceiling, the budgets, the model's own cap), call its provider, and record what became of the attempt.
+
+/// What a caller says ABOUT a call, beside the request itself: what kind of work it is, what it is charged to, and
+/// what to do when the money runs short. Every field has a default; `Llm.Complete(prompt)` says none of it.
+public class LlmCall {
+  /// The model to serve with, by the app's name for it. It can only NARROW what the router admits: naming a model the
+  /// policy does not allow for this call is a refusal, never an override. Null: the router's first choice.
+  public string? Model;
+  /// ⭐ THE KEY IT RUNS ON, by the app's id for it (`LlmSetup.Keys`). Every model of the call is served through that
+  /// key's client, and nothing moves it to another key. A key the app does not hold, or one the signed-in caller may
+  /// not spend (`UsesModelKey`), is refused before anything is sent. Null: the app's `DefaultKey` — and with none, the
+  /// model's own `Client`.
+  public string? Key;
+  /// What kind of work this is, and which step of a larger job — what the router's floors and tiers are declared per.
+  public LlmTaskKind Kind = LlmTaskKind.Generate;
+  public LlmStep Step = LlmStep.Call;
+  /// Whether a person is waiting on the answer.
+  public LlmLatencySensitivity Latency = LlmLatencySensitivity.Interactive;
+  /// The lowest quality rank that may serve it, on the scale the app's router ranks its models by.
+  public int MinQuality = 0;
+  /// 1 and up when this call asks AGAIN because the last answer was not good enough; `EscalatedFrom` is the model that
+  /// gave it. A router with a cascade moves up a tier.
+  public int Attempt = 0;
+  public string? EscalatedFrom;
+
+  /// What the call is charged to, beside the app and the person it runs for: `task:8f1c…`, `agent:Screener`,
+  /// `case:8f1c…`. A budget set on a scope counts every call that names it.
+  public List<string> Scopes = [];
+  /// What it is for, in a few words — "triage", "weekly digest". Kept on the meter row. Never put the prompt here.
+  public string Purpose = "";
+  /// ⭐ A CALL MADE IN A WORKFLOW'S RUN IS CHARGED TO IT, with nothing said: to the workflow (`workflow:Onboarding`)
+  /// and to that run of it (`run.Onboarding:8f1c…`) — see `RunScopes`. So what a process costs is counted as it
+  /// happens, and a budget on either holds every call made for it. False: the call names what it is charged to
+  /// itself — for code that goes on, in a run of its own, with work that was started for another.
+  public bool ChargedToItsRun = true;
+
+  /// ⭐ LIMITS THIS CODE PUTS ON ITS OWN CALLS — "the calls for this piece of work, a dollar in all". Each names a scope
+  /// (charged and recorded like any in `Scopes`) and the most the calls that carry the limit may spend on it. Room is
+  /// reserved against it before the call leaves, exactly as against a budget. It binds only the calls that carry it:
+  /// code can hold its own work to a limit, never anybody else's. Budgets (`LlmBudget.Set`) still apply on top.
+  public List<LlmLimit> Limits = [];
+
+  /// What to do when a budget has no room: null leaves it to the budget (`LlmBudget.OnLimit`) or the limit.
+  public LlmOnLimit? OnLimit;
+  /// The most this one call may cost, in millionths of a dollar. Null: only the budgets bound it.
+  public long? MaxCostMicros;
+
+  /// The scopes a call is charged to: the app, the person it runs for, the model that serves it, the key it runs on, and
+  /// whatever its caller named — each a `kind:subject`, one per line.
+  internal static List<string> KeyedScopesOf(LlmCall call, string model, LlmKey? key) {
+    List<string> scopes = ["app:"];
+    var who = ModelCall.CurrentRequester();
+    if (who != null) { scopes.Add("requester:" + who!.ToString()); }
+    scopes.Add("model:" + model);
+    if (key != null) { scopes.Add("key:" + key!.IdOf()); }
+    foreach (var s in call.Scopes) {
+      var scope = LlmBudget.ScopeLine(s);
+      if (scope != "" && !scopes.Contains(scope)) { scopes.Add(scope); }
+    }
+    // A scope the call limits is one it is charged to.
+    foreach (var limit in call.Limits) {
+      var scope = LlmBudget.ScopeLine(limit.Scope);
+      if (scope != "" && !scopes.Contains(scope)) { scopes.Add(scope); }
+    }
+    // Made in a workflow's run, it is charged to the workflow and to that run.
+    if (call.ChargedToItsRun) {
+      foreach (var scope in RunScopes()) { if (!scopes.Contains(scope)) { scopes.Add(scope); } }
+    }
+    return scopes;
+  }
+
+  /// The form 2.9 published, kept as it was — the kit's own path names its key (`Keyed…`): the scopes
+  /// of `call` on the key it runs on (`LlmKey.ForCall`), as a call charges them.
+  public static List<string> ScopesOf(LlmCall call, string model) { return KeyedScopesOf(call, model, LlmKey.ForCall(call)); }
+
+  /// ⭐ WHAT A MODEL CALL IS CHARGED TO BECAUSE OF WHERE IT IS MADE: in a workflow's run, the workflow —
+  /// `workflow:Onboarding` — and that run of it — `run.Onboarding:8f1c…`. Empty anywhere else.
+  ///
+  /// Every call made in a run carries both, so a budget can be set on either, and what one run cost is read back:
+  ///
+  ///     LlmBudget.Set("workflow", "Onboarding", LlmBudgetWindow.Month, 200);        // every run of it together, a month
+  ///     LlmBudget.Set(LlmCall.RunKind("Onboarding"), "", LlmBudgetWindow.Total, 2); // each run of it, two dollars in all
+  ///     var cost = ModelCall.SpentOn(LlmCall.RunScope("Onboarding", run));          // what one run has cost
+  public static List<string> RunScopes() {
+    var run = Workflow.Current;
+    if (run == null) { return []; }
+    return [WorkflowScope(run.Workflow), RunScope(run.Workflow, run.Id)];
+  }
+
+  /// The scope every call made for a workflow is charged to, whichever run: `workflow:Onboarding`.
+  public static string WorkflowScope(string workflow) { return "workflow:" + workflow; }
+
+  /// The scope the calls of ONE run of a workflow are charged to: `run.Onboarding:8f1c…`.
+  public static string RunScope(string workflow, Guid run) { return RunKind(workflow) + ":" + run.ToString(); }
+
+  /// The kind a budget for EACH run of a workflow is set on: `run.Onboarding` — an empty subject gives every run an
+  /// allowance of its own; a run's id as the subject sets one run's.
+  public static string RunKind(string workflow) { return "run." + workflow; }
+}

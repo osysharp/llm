@@ -1,0 +1,328 @@
+namespace Osysharp.Llm;
+
+/// What a walk remembers from one candidate to the next.
+class LlmWalk {
+  public Guid Call;
+  /// The next attempt's number: every candidate that was recorded counts, served or not.
+  public int Attempt = 0;
+  public List<string> Tried = [];
+  /// The model whose provider failed last, and what it — or a busy model — said.
+  public string? FailedBefore;
+  public string Problem = "";
+  /// A budget has already said to step down once; a second refusal stops.
+  public bool SteppedDown = false;
+  /// The provider models the organisation's list kept from this call (ORGPOL OP-FP2), one line each — what the
+  /// refusal names when no candidate inside the list served.
+  public string OutsideTheList = "";
+  /// The prompt of the candidate being admitted, as the kit counts it from the request it will send — counted after the
+  /// router ran, never read off the facts the router was handed (ORGPOL OP-FP2b).
+  public int PromptTokens = 0;
+  /// The most uses of the provider's web search and web fetch the request allows (`LlmServerTool.MaxUses`, summed) —
+  /// what is reserved for them against the budgets.
+  public int MostWebSearches = 0;
+  public int MostWebFetches = 0;
+  /// The effort the request asked for (`LlmRequest.Effort`), as the meter row keeps it. "": none.
+  public string Effort = "";
+  /// How many times the provider may continue a turn it paused (`pause_turn`): the kit's own most
+  /// (`LlmServerTool.MostProviderContinuations`) when the request offers the provider's tools, else none.
+  public int Continuations = 0;
+  /// The tokens the provider's tools may add to the prompt (`LlmServerTool.ProviderToolUseTokens` for each use allowed).
+  public int UseTokens = 0;
+  /// The request holds `Shared` or `Session` content (`LlmRequest.HoldsCacheableContent`), and offers a round of tools
+  /// (`LlmRequest.OffersARound`) — what an `Explicit` provider writes at its long and its short lifetime, and so what the prompt is
+  /// reserved at (`LlmPricePoint.ReservedPrice`).
+  public bool WritesLong = false;
+  public bool WritesRound = false;
+  /// Nothing is sent that a provider could cache: a model built to decide is sent the question, not a prompt. Held at
+  /// `Input` whatever the provider declares.
+  public bool SendsNoPrompt = false;
+  /// The candidates passed over for a provider tool the request offers and they do not run, or cannot send as written
+  /// (`RunsTheServerTools`), one line each — what the refusal names when no candidate served.
+  public string LacksServerTools = "";
+  /// The candidates passed over for a file the request carries and they do not read (`ReadsTheFiles`), one line each.
+  public string LacksFiles = "";
+
+  /// A walk for `request`: a new call's id, with what its meter rows and its reservation read from the request.
+  public static LlmWalk ForRequest(LlmRequest request) {
+    var walk = new LlmWalk { Call = Guid.NewGuid() };
+    foreach (var tool in request.ServerTools) {
+      if (tool.Kind == LlmServerToolKind.WebSearch) { walk.MostWebSearches = walk.MostWebSearches + tool.MaxUses; }
+      else { walk.MostWebFetches = walk.MostWebFetches + tool.MaxUses; }
+      walk.UseTokens = walk.UseTokens + tool.MaxUses * LlmServerTool.UseTokensOf(tool);
+    }
+    walk.Continuations = request.ServerTools.Count > 0 ? LlmServerTool.MostProviderContinuations() : 0;
+    walk.Effort = request.Effort == null ? "" : request.Effort!.ToString();
+    walk.WritesLong = LlmRequest.HoldsCacheableContent(request);
+    walk.WritesRound = LlmRequest.OffersARound(request);
+    return walk;
+  }
+
+  /// ⭐ THE PROMPT TOKENS A CALL IS RESERVED FOR, every round allowed: each round sends the prompt (with what the
+  /// provider's tools may add) again, and every round after the first carries what the earlier ones said. One round and no
+  /// tools: the prompt.
+  public static int ReservedInputTokens(LlmWalk walk, int outTokens) {
+    var k = walk.Continuations;
+    var prompt = (walk.PromptTokens > 0 ? walk.PromptTokens : 0) + walk.UseTokens;
+    var answer = outTokens > 1 ? outTokens : 1;
+    return (k + 1) * prompt + k * (k + 1) / 2 * (answer + walk.UseTokens);
+  }
+
+  /// The answer tokens a call is reserved for: the output bound, once for every round allowed.
+  public static int ReservedOutputTokens(LlmWalk walk, int outTokens) {
+    return (walk.Continuations + 1) * (outTokens > 1 ? outTokens : 1);
+  }
+
+  /// ⭐ ADMIT ONE CANDIDATE: check it against what the call may spend, then reserve room for it against every budget
+  /// it falls under and take a place among the model's concurrent calls. A candidate that is not admitted is recorded
+  /// on the meter with the reason, and nothing is sent to it.
+  internal static LlmAdmission KeyedAdmit(LlmWalk walk, ModelCallKind kind, string name, LlmModel model, LlmTaskFacts facts,
+                     LlmRoutingDecision route, LlmCall call, int outTokens, LlmKey? key) {
+    var price = ModelPrice.InForce(name);
+    // What `Llm.ReserveFor` answers, by the same function: the two cannot drift apart.
+    var estimate = LlmPricePoint.ReservedMicrosOf(walk, price, LlmCaching.ForModel(model, key), outTokens);
+    if (walk.MostWebSearches > 0 && price.WebSearch == 0 && (price.Input > 0 || price.Output > 0)) {
+      // A model priced for its tokens and not for its searches: the provider still charges for them, and the app's money
+      // budgets would not see it.
+      Log.Warning($"Model {name} is offered web search with no price for it (LlmPrice.WebSearch): the provider's search "
+        + "fees are not counted against this app's budgets. Set the price in the price book.");
+    }
+    var scopes = LlmCall.KeyedScopesOf(call, name, key);
+    var keyId = key == null ? "" : key!.IdOf();
+    var admission = new LlmAdmission { Price = price };
+    admission.Opening = new ModelCallOpening {
+      Call = walk.Call, Attempt = walk.Attempt, Kind = kind, Model = name, ProviderModel = model.ProviderModel(),
+      FallbackFrom = walk.FailedBefore, RouteRule = route.RuleId, FactsJson = JsonSerializer.Serialize(facts),
+      RejectedJson = JsonSerializer.Serialize(route.Rejected), Requester = ModelCall.CurrentRequester(),
+      Scopes = string.Join("\n", scopes), Purpose = call.Purpose, PriceRow = price.Row, ReservedMicros = estimate,
+      Account = keyId, Effort = walk.Effort,
+    };
+
+    // The organisation's floor (ORGPOL OP-FP2), judged here — after the app's router, for each candidate it ordered, in
+    // all three walks (Complete, Stream, Decide) — before any budget of the app's and before anything is sent.
+    if (!OrgPolicyAdmits(walk, admission, model, outTokens)) { return admission; }
+
+    if (facts.MaxCostMicros != null && estimate > facts.MaxCostMicros!) {
+      LlmOrgUsage.GiveBack(admission);
+      ModelCall.Record(admission.Opening, ModelCallOutcome.OverBudget, 0, 0, 0, 0, 0, 0,
+        $"It could cost ${LlmSpend.Dollars(estimate)}, and this call may spend ${LlmSpend.Dollars(facts.MaxCostMicros!)}.");
+      walk.Attempt = walk.Attempt + 1;
+      return admission;
+    }
+
+    var hold = LlmHold.Acquire(walk.Call, name, model.MaxConcurrent, keyId, key == null ? 0 : key!.Cap(), estimate, scopes,
+                              call.OnLimit, call.Limits);
+    if (hold.Refusal == LlmHoldRefusal.None) {
+      admission.Proceed = true;
+      admission.Held = hold.Held;
+      return admission;
+    }
+    LlmOrgUsage.GiveBack(admission);
+    ModelCall.Record(admission.Opening, hold.Refusal == LlmHoldRefusal.Busy ? ModelCallOutcome.Busy : ModelCallOutcome.OverBudget,
+      0, 0, 0, 0, 0, 0, hold.Why);
+    walk.Attempt = walk.Attempt + 1;
+    walk.Problem = hold.Why;
+    if (hold.Refusal == LlmHoldRefusal.OverBudget) {
+      // A budget counts its refusals and tells whoever listens; a limit the caller declared tells the caller, who is
+      // about to catch it.
+      if (hold.Budget != null) { LlmSpend.NoteBudgetRefusal(hold.Budget!, hold.Subject, hold.Period); }
+      admission.Refused = hold;
+    }
+    return admission;
+  }
+
+  /// The form 2.9 published, kept as it was — the kit's own path names its key (`Keyed…`): admitted on the key
+  /// `call` runs on (`LlmKey.ForCall`), as a call is.
+  public static LlmAdmission Admit(LlmWalk walk, ModelCallKind kind, string name, LlmModel model, LlmTaskFacts facts,
+                     LlmRoutingDecision route, LlmCall call, int outTokens) {
+    return KeyedAdmit(walk, kind, name, model, facts, route, call, outTokens, LlmKey.ForCall(call));
+  }
+
+  /// The provider answered: settle what was held at what it actually cost, and write the attempt's meter row.
+  /// Answers the cost. (A stream whose counts never came is settled at an estimate: `BrokenStreamSettled`.)
+  public static long Served(LlmAdmission admission, int inputTokens, int outputTokens, int cacheReadTokens, int cacheWriteTokens,
+              DateTime started, string? note, int webSearches = 0, int webFetches = 0, int cacheWriteHourTokens = 0) {
+    var cost = LlmPricePoint.CostMicros(admission.Price, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, webSearches, webFetches,
+                          cacheWriteHourTokens);
+    // Every token the provider reported counts toward the month an organisation's ceiling is judged on (OP-FP2), held
+    // or not — settled against what was reserved for it (OP-FP2b).
+    var tokens = (long)inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens;
+    if (tokens < 0) { tokens = 0; }
+    if (admission.Held || tokens > 0 || admission.OrgReserved > 0) {
+      LlmSpend.Settle(admission.Opening.Call, cost, null, null, tokens, admission.OrgReserved, admission.OrgMonth);
+    }
+    // The host's own count of AI work across everything it serves — the tokens and what they cost, which is what the
+    // console's usage page shows an application's owner. A measurement, bounded by nothing.
+    Ai.CountGeneration(inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens, cost);
+    ModelCall.Record(admission.Opening, ModelCallOutcome.Served, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens,
+      cost, MillisSince(started), note, webSearches, webFetches, cacheWriteHourTokens);
+    return cost;
+  }
+
+  /// The provider failed before it answered: release what was held, give back what was reserved of the organisation's
+  /// month, write the attempt's meter row, and remember it for the next candidate. (A stream that failed part-way had been
+  /// answered in part: `BrokenStreamSettled`.)
+  public static void Failed(LlmWalk walk, LlmAdmission admission, DateTime started, string said) {
+    var giveBack = admission.OrgReserved;
+    if (admission.Held || giveBack > 0) { LlmSpend.Settle(admission.Opening.Call, 0, null, null, 0, giveBack, admission.OrgMonth); }
+    ModelCall.Record(admission.Opening, ModelCallOutcome.Failed, 0, 0, 0, 0, 0, MillisSince(started), said);
+    walk.FailedBefore = admission.Opening.Model;
+    walk.Problem = said;
+    walk.Attempt = walk.Attempt + 1;
+  }
+
+  /// ⭐ A STREAM THAT BROKE, SETTLED AT THE KIT'S ESTIMATE — never at 0: it failed part-way (`failed`), or ended without its
+  /// closing event, so the provider reported no usage, though it was asked and counted what it sent. The estimate is made
+  /// from two things the kit holds:
+  ///   - WHAT WAS RESERVED: the prompt as the kit counted it to reserve the call (`walk.PromptTokens`), priced at the rate
+  ///     the call was reserved at (`LlmPricePoint.ReservedPrice`, the dearest write the provider may make of it); and the cost is never
+  ///     more than was reserved (`ReservedMicros`).
+  ///   - WHAT WAS STREAMED SO FAR (`LlmStreamSeen`): the answer's characters, four to a token, as output; what the provider's
+  ///     own tools were seen to find, as prompt; and each of their uses seen begun, at the price book's price.
+  /// The meter row carries those counts and that cost, marked `Estimated` (outcome `Failed` for a failure, else `Served`);
+  /// the budgets settle at that cost; the organisation's month keeps the tokens reserved for the call. Answers the cost.
+  public static long BrokenStreamSettled(LlmWalk walk, LlmAdmission admission, LlmCaching caching, LlmStreamSeen seen, DateTime started,
+                           string said, bool failed) {
+    var prompt = (walk.PromptTokens > 0 ? walk.PromptTokens : 0) + (seen.FoundChars + 3) / 4;
+    var answer = (seen.AnswerChars + 3) / 4;
+    var cost = LlmPricePoint.CostMicros(LlmPricePoint.ReservedPrice(admission.Price, walk, caching), prompt, answer, 0, 0, seen.Searches, seen.Fetches);
+    var held = admission.Opening.ReservedMicros;
+    if (held > 0 && cost > held) { cost = held; }
+    if (admission.Held || admission.OrgReserved > 0) {
+      LlmSpend.Settle(admission.Opening.Call, cost, null, null, admission.OrgReserved, admission.OrgReserved, admission.OrgMonth);
+    }
+    Ai.CountGeneration(prompt + answer, cost);
+    ModelCall.Record(admission.Opening, failed ? ModelCallOutcome.Failed : ModelCallOutcome.Served, prompt, answer, 0, 0, cost,
+      MillisSince(started), said + " Settled at the kit's estimate: the prompt as it was reserved and the answer streamed so far.",
+      seen.Searches, seen.Fetches, 0, true);
+    if (failed) {
+      walk.FailedBefore = admission.Opening.Model;
+      walk.Problem = said;
+      walk.Attempt = walk.Attempt + 1;
+    }
+    return cost;
+  }
+
+  /// No candidate served: fail as the last provider failed, or refuse.
+  public static void NoneServed(LlmWalk walk) {
+    if (walk.FailedBefore != null) { throw new ExternalServiceException(walk.Problem); }
+    // Nothing was sent, and the organisation's list kept a candidate from it: the organisation's refusal.
+    if (walk.OutsideTheList != "") { LlmModel.RefuseOutsideTheList(walk.OutsideTheList); }
+    if (walk.Problem != "") { throw new LlmBusy(walk.Problem); }
+    if (walk.LacksServerTools != "") {
+      throw new LlmRouteDenied("No model this call may go to runs the provider's own tools it offers ("
+        + walk.LacksServerTools + "). Offer a model only what `LlmModel.ServerTools()` lists for it, or let the call go to one "
+        + "that runs them. Nothing was sent.");
+    }
+    if (walk.LacksFiles != "") {
+      throw new LlmRouteDenied("No model this call may go to reads the files it carries (" + walk.LacksFiles + "). Send a "
+        + "file only to a model whose `LlmModel.Files()` lists its kind, or let the call go to one that reads it. Nothing was sent.");
+    }
+    throw new LlmRouteDenied("No model this app's routing admits for this call can serve it.");
+  }
+
+  /// ⛔ A MODEL IS SENT ONLY THE FILES IT READS: whether candidate `name` reads every kind of file the request carries — a
+  /// picture (`Image`), a PDF (`Document`) — as `LlmModel.Files()` says (on a keyed call, the key's client's answer for it).
+  /// One that does not is passed over before anything is held or sent, and what it lacks is kept on the walk — what the
+  /// refusal names when no candidate reads them (`NoneServed`). So a file never goes to a provider that cannot read it.
+  public static bool ReadsTheFiles(LlmWalk walk, string name, LlmModel model, LlmKey? key, LlmRequest request) {
+    List<LlmBlockKind> carried = [];
+    foreach (var m in request.Messages) {
+      foreach (var b in m.Content) {
+        if ((b.Kind == LlmBlockKind.Image || b.Kind == LlmBlockKind.Document) && !carried.Contains(b.Kind)) { carried.Add(b.Kind); }
+      }
+    }
+    if (carried.Count == 0) { return true; }
+    var reads = key == null ? model.Files() : key!.FilesOf(model.ProviderModel());
+    List<string> lacks = [];
+    foreach (var kind in carried) {
+      if (!reads.Contains(kind)) { lacks.Add(kind == LlmBlockKind.Image ? "picture" : "PDF"); }
+    }
+    if (lacks.Count == 0) { return true; }
+    var line = name + " reads no " + string.Join(" or ", lacks);
+    walk.LacksFiles = walk.LacksFiles == "" ? line : walk.LacksFiles + "; " + line;
+    return false;
+  }
+
+  /// ⛔ A MODEL IS SENT ONLY THE PROVIDER'S TOOLS IT RUNS: whether candidate `name` runs every kind the request offers
+  /// (`LlmModel.ServerTools()` — on a keyed call, the key's client's answer for it). One that does not is passed over before
+  /// anything is held or sent, as a model that does not chat is, and what it lacks is kept on the walk — what the refusal
+  /// names when no candidate runs them (`NoneServed`). So what a model says it runs is what a call does. One that runs them
+  /// but whose provider cannot send them as the floor wrote them (`LlmModel.SendsServerTools`, `LlmKey.SendsServerToolsOn`:
+  /// a domain list its tool cannot hold) is passed over the same way.
+  public static bool RunsTheServerTools(LlmWalk walk, string name, LlmModel model, LlmKey? key, LlmRequest request) {
+    if (request.ServerTools.Count == 0) { return true; }
+    var runs = key == null ? model.ServerTools() : key!.ServerToolsOf(model.ProviderModel());
+    List<string> lacks = [];
+    foreach (var tool in request.ServerTools) {
+      if (!runs.Contains(tool.Kind)) { lacks.Add(tool.Kind.ToString()); }
+    }
+    var line = name + " runs no " + string.Join(" or ", lacks);
+    if (lacks.Count == 0) {
+      // ⛔ …AND CAN SEND THEM AS WRITTEN. Asked of the copy the floor has written the organisation's domains onto
+      // (`LlmRequest.RequireProviderWebToolsAllowed`), so the provider judges the list it would send: one that cannot hold it is passed
+      // over here, before anything is held or sent, never sent with the list loosened.
+      var sends = key == null ? model.SendsServerTools(request) : key!.SendsServerToolsOn(model.ProviderModel(), request);
+      if (sends) { return true; }
+      line = name + " cannot send " + string.Join(" or ", request.ServerTools.Select(t => t.Kind.ToString()))
+        + " as this call words it, held to its domains";
+    }
+    walk.LacksServerTools = walk.LacksServerTools == "" ? line : walk.LacksServerTools + "; " + line;
+    return false;
+  }
+
+  internal static int MillisSince(DateTime started) {
+    return (int)(DateTime.UtcNow - started).TotalMilliseconds;
+  }
+
+  /// ⭐ THE ORGANISATION'S FLOOR AT ONE CANDIDATE'S ADMISSION. A model outside the list is recorded on the meter as
+  /// refused, remembered on the walk and not sent — the walk goes on to the router's next candidate, and refuses when none
+  /// inside the list serves (`NoneServed`). Then the call's tokens are reserved against the month (`LlmOrgUsage.Reserve`): a
+  /// call that could take the month past the ceiling — what it has counted, held calls included, plus this call's prompt
+  /// and the most its answer may run to — is recorded and refused at once: every candidate counts toward the same month.
+  ///
+  /// What is asked of the ceiling is the kit's own count, never a number the app's code handed it: the prompt estimated
+  /// from the request as it will be sent (`walk.PromptTokens`, counted after the router), at least 0, plus `outTokens`,
+  /// at least 1 — the bound the provider is then sent (`LlmModel.OutputBound`).
+  ///
+  /// SECURITY-INVARIANT(llm-the-orgs-model-list-and-token-ceiling-hold-at-admission): every candidate of every
+  /// `Llm.CompleteWith`, `Llm.StreamWith` and `Llm.DecideWith` is judged here, AFTER the app's router ordered it and before anything
+  /// is sent, against the values `App.Setting<LlmSetup>()` reads — the organisation's, whatever the app assigned — and
+  /// its tokens are reserved against the month in the same step, behind the turnstile. Failure mode: an app's router (or a
+  /// requested model) reaches a model the organisation's list leaves out, or the app spends past its organisation's
+  /// monthly tokens — by a negative or understated bound, by calls fired together, or by streams it walks away from. Do
+  /// not judge before the router (it can add nothing, but it orders what is tried) or only on the first candidate, and
+  /// never on a number the app's code can set. Guarded by tests/policy.test.osy
+  /// `a_locked_model_list_refuses_a_model_outside_it_whatever_the_app_assigns`, `the_apps_router_cannot_route_past_the_list`,
+  /// `stream_and_decide_are_held_like_complete`, `the_token_ceiling_refuses_the_call_that_would_pass_it`,
+  /// `a_negative_or_understated_output_bound_cannot_pass_the_ceiling`, `calls_started_together_cannot_pass_the_ceiling_between_them`,
+  /// `an_abandoned_stream_is_counted_at_its_reservation` and
+  /// `the_ceiling_reserves_what_is_handed_back_and_every_round_a_paused_turn_may_take` (the whole prompt — what a provider
+  /// made and the caller hands back too — and every round a paused turn may be continued for, `ReservedInputTokens`; the
+  /// provider stops before a round past it: the Anthropic kit's `a_paused_turn_goes_on_only_as_far_as_the_kit_allows_and_its_reservation_holds`).
+  internal static bool OrgPolicyAdmits(LlmWalk walk, LlmAdmission admission, LlmModel model, int outTokens) {
+    var providerModel = model.ProviderModel();
+    if (!LlmModel.IsOnTheList(LlmModel.AllowedInForce(), providerModel)) {
+      ModelCall.Record(admission.Opening, ModelCallOutcome.Refused, 0, 0, 0, 0, 0, 0,
+        $"Your organization's policy does not allow the model '{providerModel}'. Nothing was sent.");
+      walk.Attempt = walk.Attempt + 1;
+      walk.OutsideTheList = walk.OutsideTheList == "" ? providerModel : walk.OutsideTheList + ", " + providerModel;
+      return false;
+    }
+    // Every round the provider may make of this call (`ReservedInputTokens`): a turn it pauses and goes on with is the
+    // prompt sent again, so it is reserved here, and the provider stops before a round that would pass it.
+    long prompt = ReservedInputTokens(walk, outTokens);
+    long answer = ReservedOutputTokens(walk, outTokens);
+    long asked = prompt + answer;
+    var reserved = LlmOrgUsage.Reserve(asked);
+    if (!reserved.Taken) {
+      ModelCall.Record(admission.Opening, ModelCallOutcome.Refused, 0, 0, 0, 0, 0, 0,
+        $"This call could take the month past your organization's ceiling of {reserved.Ceiling} tokens ({reserved.Used} used). Nothing was sent.");
+      walk.Attempt = walk.Attempt + 1;
+      OrgPolicy.Refuse("Osysharp.Llm.LlmSetup.MonthlyTokens", $"{asked} more tokens this month, {reserved.Used} of {reserved.Ceiling} used");
+      return false;
+    }
+    admission.OrgReserved = asked;
+    admission.OrgMonth = reserved.Month;
+    return true;
+  }
+}

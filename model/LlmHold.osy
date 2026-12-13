@@ -1,0 +1,130 @@
+namespace Osysharp.Llm;
+
+/// Room held for a call that is on its way: counted against its budget until the call reports back, or until the
+/// hold is older than `LlmSetup.HoldFor` — so a call whose process died does not hold a budget's room for ever.
+/// A hold with neither a `Spend` nor an `Allowance` only counts toward its model's and its key's `MaxConcurrent`.
+public entity LlmHold {
+  [Required, Immutable, Index] Guid Call;
+  [Immutable] LlmSpend? Spend;
+  [Immutable] LlmAllowance? Allowance;
+  [Required, Immutable, MaxLength(200), Index] string Model;
+  /// The key the call runs on, by the app's id for it (`LlmKey.Id`). "": the model's own client.
+  [Immutable, MaxLength(200), Index] string Key = "";
+  [Immutable] long Micros = 0;
+  [Immutable] DateTime At = DateTime.UtcNow;
+
+  security {
+    // Every caller's holds are counted by the reservation, and read by nobody else: whose calls are in flight is spend.
+    allow read when ManagesModelSpend || ReadsModelUsage;
+    allow read via Acquire, LlmSpend.Settle;
+    allow create, delete when UsesModels;
+    deny create except via Acquire;
+    deny delete except via LlmSpend.Settle, Acquire;
+  }
+
+  /// ⭐ RESERVE ROOM FOR ONE CALL, atomically: `micros` against every budget the call's scopes fall under, and a place
+  /// among the model's — and the key's — concurrent calls when either caps them. All of it or none of it — and committed at once, in a unit
+  /// of work of its own, so the next caller sees it before this call has left.
+  ///
+  /// Reservations pass a turnstile one at a time: a call that arrives while another is reserving waits for that one's
+  /// commit and then reads the room it left. A call that falls under no budget, to a model with no cap, holds nothing
+  /// and waits for nobody.
+  [Server, Authorize(UsesModels), CommitsAlone]
+  internal static LlmHoldResult Acquire(Guid call, string model, int maxConcurrent, string key, int keyMaxConcurrent, long micros,
+                                        List<string> scopes, LlmOnLimit? onLimit, List<LlmLimit> limits) {
+    var budgets = LlmBudget.CoveringScopes(scopes);
+    if (budgets.Count == 0 && maxConcurrent == 0 && keyMaxConcurrent == 0 && limits.Count == 0) { return new LlmHoldResult(); }
+
+    // Read before the turnstile: the less its holder does behind it, the shorter every queued caller waits.
+    var holdFor = App.Setting<LlmSetup>().HoldFor;
+    LlmTurnstile.Pass();
+    var now = DateTime.UtcNow;
+    var live = now - holdFor;
+    // A hold nobody came back for — its process died mid-call — is released here, by whoever reserves next.
+    foreach (var stale in LlmHold.Where(h => h.At < live).Take(50).ToList()) { stale.Delete(); }
+
+    if (maxConcurrent > 0) {
+      var serving = LlmHold.Where(h => h.Model == model && h.Spend == null && h.Allowance == null && h.At >= live).Count();
+      if (serving >= maxConcurrent) {
+        UnitOfWork.Discard();
+        return new LlmHoldResult { Refusal = LlmHoldRefusal.Busy,
+          Why = $"'{model}' is already serving the {maxConcurrent} calls it allows at once." };
+      }
+    }
+    if (keyMaxConcurrent > 0) {
+      var onKey = LlmHold.Where(h => h.Key == key && h.Spend == null && h.Allowance == null && h.At >= live).Count();
+      if (onKey >= keyMaxConcurrent) {
+        UnitOfWork.Discard();
+        return new LlmHoldResult { Refusal = LlmHoldRefusal.Busy,
+          Why = $"The key '{key}' is already serving the {keyMaxConcurrent} calls it allows at once." };
+      }
+    }
+    // One place for the call, counted by its model's cap and its key's alike.
+    if (maxConcurrent > 0 || keyMaxConcurrent > 0) { new LlmHold { Call = call, Model = model, Key = key, Micros = 0, At = now }; }
+
+    foreach (var b in budgets) {
+      var budget = b.Budget;
+      var period = LlmBudget.PeriodOf(budget.Window, now);
+      var spend = LlmSpend.FirstOrDefault(s => s.Budget == budget && s.Subject == b.Subject && s.Period == period);
+      long held = 0;
+      if (spend == null) {
+        spend = new LlmSpend { Budget = budget, Subject = b.Subject, Period = period };
+      } else {
+        foreach (var h in LlmHold.Where(h => h.Spend == spend && h.At >= live).ToList()) { held = held + h.Micros; }
+      }
+      var left = budget.LimitMicros - spend.SpentMicros - held;
+      if (micros > left) {
+        // Nothing of this reservation stands.
+        var refused = new LlmHoldResult {
+          Budget = budget.Id, Period = period,
+          Refusal = LlmHoldRefusal.OverBudget, Scope = budget.Scope, Subject = b.Subject, Window = budget.Window,
+          LeftMicros = left < 0 ? 0 : left, StepDown = (onLimit ?? budget.OnLimit) == LlmOnLimit.StepDown,
+          Why = BudgetSentence(budget.Scope, b.Subject, budget.Window, budget.LimitMicros),
+        };
+        UnitOfWork.Discard();
+        return refused;
+      }
+      new LlmHold { Call = call, Spend = spend, Model = model, Key = key, Micros = micros, At = now };
+    }
+
+    // The limits the call carries for itself: the same reservation, against what the calls that carried the same
+    // limit have spent. The limit is read from THIS call, so nothing a stored row says can widen it.
+    foreach (var limit in limits) {
+      var scope = LlmBudget.ScopeLine(limit.Scope);
+      if (scope == "") { continue; }
+      var period = LlmBudget.PeriodOf(limit.Window, now);
+      var allowance = LlmAllowance.FirstOrDefault(a => a.Scope == scope && a.Window == limit.Window && a.Period == period);
+      long held = 0;
+      if (allowance == null) {
+        allowance = new LlmAllowance { Scope = scope, Window = limit.Window, Period = period };
+      } else {
+        foreach (var h in LlmHold.Where(h => h.Allowance == allowance && h.At >= live).ToList()) { held = held + h.Micros; }
+      }
+      var left = limit.LimitMicros - allowance.SpentMicros - held;
+      if (micros > left) {
+        var colon = scope.IndexOf(":");
+        var refused = new LlmHoldResult {
+          Refusal = LlmHoldRefusal.OverBudget, Scope = scope.Substring(0, colon), Subject = scope.Substring(colon + 1),
+          Window = limit.Window, LeftMicros = left < 0 ? 0 : left, Period = period,
+          StepDown = (onLimit ?? limit.OnLimit) == LlmOnLimit.StepDown,
+          Why = LimitSentence(scope, limit.Window, limit.LimitMicros),
+        };
+        UnitOfWork.Discard();
+        return refused;
+      }
+      new LlmHold { Call = call, Allowance = allowance, Model = model, Key = key, Micros = micros, At = now };
+    }
+    return new LlmHoldResult { Held = true };
+  }
+
+  public static string LimitSentence(string scope, LlmBudgetWindow window, long limitMicros) {
+    var per = window == LlmBudgetWindow.Day ? " for today" : window == LlmBudgetWindow.Month ? " for this month" : "";
+    return $"There is no room left in the limit set for {scope}{per} (${LlmSpend.Dollars(limitMicros)}). Nothing was sent.";
+  }
+
+  public static string BudgetSentence(string scope, string subject, LlmBudgetWindow window, long limitMicros) {
+    var whose = subject == "" ? $"the {scope} budget" : $"the {scope} budget for {subject}";
+    var per = window == LlmBudgetWindow.Day ? " for today" : window == LlmBudgetWindow.Month ? " for this month" : "";
+    return $"There is no room left in {whose}{per} (limit ${LlmSpend.Dollars(limitMicros)}). Nothing was sent.";
+  }
+}

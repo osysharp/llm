@@ -1,0 +1,38 @@
+namespace Osysharp.Llm;
+
+/// One piece of a request in the order a provider reads it, named in words, with its level.
+class LlmCachePiece {
+  public string Where = "";
+  public LlmCacheStability Stability = LlmCacheStability.Shared;
+
+  // ── how long each piece is reused: most stable first (`LlmCacheStability`) ────────────────────────────────────────────
+
+  /// A level as a rank — the order the pieces of a request come in: `Shared` 0, `Session` 1, `Turn` 2.
+  public static int StabilityRank(LlmCacheStability stability) {
+    return stability == LlmCacheStability.Shared ? 0 : stability == LlmCacheStability.Session ? 1 : 2;
+  }
+
+  /// The pieces of a request in the order a provider reads it: the tools (the app's and the provider's own, one piece),
+  /// then the system prompt (each segment, or the plain prompt as one `Shared` piece), then each message.
+  public static List<LlmCachePiece> InRequest(LlmRequest request) {
+    List<LlmCachePiece> pieces = [];
+    if (request.Tools.Count > 0 || request.ServerTools.Count > 0) {
+      pieces.Add(new LlmCachePiece { Where = "the tools", Stability = request.ToolsStability });
+    }
+    if (request.SystemSegments.Count > 0) {
+      var index = 0;
+      foreach (var segment in request.SystemSegments) {
+        index = index + 1;
+        pieces.Add(new LlmCachePiece { Where = $"system segment {index}", Stability = segment.Stability });
+      }
+    } else if ((request.SystemPrompt ?? "") != "") {
+      pieces.Add(new LlmCachePiece { Where = "the system prompt", Stability = LlmCacheStability.Shared });
+    }
+    var at = 0;
+    foreach (var message in request.Messages) {
+      at = at + 1;
+      pieces.Add(new LlmCachePiece { Where = $"message {at}", Stability = message.Stability });
+    }
+    return pieces;
+  }
+}

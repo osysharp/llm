@@ -1,0 +1,5 @@
+namespace Osysharp.Llm;
+
+/// Who reads the meter — every call's model, tokens and cost. Nobody, until the app says:
+/// `policy ReadsModelUsage => IsFinance;`.
+virtual policy ReadsModelUsage => false;

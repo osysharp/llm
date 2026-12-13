@@ -1,0 +1,940 @@
+# restructure.plan — Osysharp.Llm
+# Written by `osy restructure --plan`. It changes no source: review it in a diff, then choose
+#   a home: add `pin <Name> -> <Type>` under "pins";
+#   a name: edit the third column of its line in the rename list;
+#   a class or an actor stays a type where it is: add `keep <Name>` under "pins";
+#   a narrower member: add `private <Name>` or `internal <Name>` under "pins" (the tool never narrows by itself).
+# Run `osy restructure --plan` again: it keeps your lines and checks each one.
+# `osy restructure --apply` moves exactly the rows below, and refuses a plan the code no longer gives.
+#
+# folder: the whole package
+# 229 declarations: 143 given a home (0 as instance members, 0 beside their type), 0 tied, 0 with no home, 86 stay.
+# names: 40 renamed, 0 need a name, 103 keep theirs.
+
+## dependents — 56 projects use the package: read for what they name, rewritten by --apply, checked and tested with it
+../../Apps/harbour                          app
+../../Apps/spendflow                        app
+../../demo/agents-desk                      app
+../../demo/policy-probe                     app
+../../demo/policy-probe-agents              app
+../../demo/release-canary                   app
+../agents                                   package
+../agents-human-requests                    package
+../agents-human-requests/tests              app
+../agents-inspector                         package
+../agents-inspector/tests                   app
+../agents-management                        package
+../agents-management/tests                  app
+../agents-processes                         package
+../agents-processes/tests                   app
+../agents-teaching                          package
+../agents-teaching/tests                    app
+../agents-testing                           package
+../agents-testing/tests                     app
+../agents/tests                             app
+../anthropic                                package
+../anthropic/tests                          app
+../assignments                              package
+../assignments-agents                       package
+../assignments-agents/tests                 app
+../assignments-allocations                  package
+../assignments-allocations/tests            app
+../assignments-work-queues                  package
+../assignments-work-queues/tests            app
+../assignments/tests                        app
+../conversations-machine-translation/tests  app
+../gemini                                   package
+../gemini/tests                             app
+../human-requests-processes                 package
+../human-requests-processes/tests           app
+../llm-router                               package
+../llm-router/tests                         app
+../machine-translation                      package
+../machine-translation/tests                app
+../openai                                   package
+../openai/tests                             app
+../privacy-agents-human-requests/tests      app
+../privacy-agents/tests                     app
+../privacy-assignments/tests                app
+../privacy-human-requests/tests             app
+../privacy-llm                              package
+../privacy-llm/tests                        app
+../privacy-work-repositories/tests          app
+../processes                                package
+../processes/tests                          app
+../shop-agents                              package
+../shop-agents/tests                        app
+../work-repositories-agents                 package
+../work-repositories-agents/tests           app
+../work-repositories/tests                  app
+../../starters/agents                       app
+
+## docs — 38 pages read, 166 osy samples: rewritten by --apply through the same map; a part of a sample that does not parse is left as it is
+../../Docs/reference/agent/agents.md
+../../Docs/reference/agent/ask.md
+../../Docs/reference/agent/assignment-allocations.md
+../../Docs/reference/agent/assignment-requests.md
+../../Docs/reference/agent/assignments.md
+../../Docs/reference/agent/autonomy.md
+../../Docs/reference/agent/budgets.md
+../../Docs/reference/agent/delegation.md
+../../Docs/reference/agent/guards.md
+../../Docs/reference/agent/guide-approvals.md
+../../Docs/reference/agent/guide-assistant.md
+../../Docs/reference/agent/guide-decisions.md
+../../Docs/reference/agent/guide-process.md
+../../Docs/reference/agent/guide-team.md
+../../Docs/reference/agent/guide-work-end-to-end.md
+../../Docs/reference/agent/help.md
+../../Docs/reference/agent/inspector.md
+../../Docs/reference/agent/llm-calls.md
+../../Docs/reference/agent/llm-scripted-model.md
+../../Docs/reference/agent/llm-spend.md
+../../Docs/reference/agent/llm-typed-answers.md
+../../Docs/reference/agent/management.md
+../../Docs/reference/agent/people.md
+../../Docs/reference/agent/privacy.md
+../../Docs/reference/agent/processes.md
+../../Docs/reference/agent/requests.md
+../../Docs/reference/agent/roles.md
+../../Docs/reference/agent/skills.md
+../../Docs/reference/agent/task-log.md
+../../Docs/reference/agent/teaching-screens.md
+../../Docs/reference/agent/teaching.md
+../../Docs/reference/agent/testing.md
+../../Docs/reference/agent/work-repositories.md
+../../Docs/reference/security/narrowing-a-kits-entity.md
+../../Docs/reference/ui/machine-translation-kit.md
+../../Docs/reference/workflow/process-requests.md
+../../Docs/reference/workflow/processes-kit.md
+README.md
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/agents.md:22
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/agents.md:39
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/agents.md:52
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/agents.md:55
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/agents.md:58
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/ask.md:30
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/ask.md:48
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/ask.md:50
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/assignment-allocations.md:39
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/assignment-allocations.md:44
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/assignment-allocations.md:49
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/assignment-allocations.md:52
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/assignment-requests.md:38
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/assignments.md:36
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/assignments.md:44
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/assignments.md:49
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/assignments.md:54
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/assignments.md:60
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/assignments.md:62
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/autonomy.md:40
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/autonomy.md:45
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/autonomy.md:61
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/autonomy.md:65
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/budgets.md:31
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/budgets.md:38
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/delegation.md:31
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/delegation.md:37
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/delegation.md:46
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/delegation.md:54
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/delegation.md:61
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/guards.md:37
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/guards.md:47
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/guide-decisions.md:55
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/guide-decisions.md:75
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/guide-decisions.md:91
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/guide-decisions.md:106
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/help.md:32
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/help.md:43
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/inspector.md:26
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/inspector.md:36
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/inspector.md:43
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/inspector.md:47
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/llm-calls.md:48
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/llm-calls.md:54
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/llm-scripted-model.md:26
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/llm-scripted-model.md:44
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/llm-scripted-model.md:47
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/llm-scripted-model.md:52
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/llm-scripted-model.md:104
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/llm-spend.md:42
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/llm-spend.md:59
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/llm-typed-answers.md:38
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/llm-typed-answers.md:44
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/llm-typed-answers.md:47
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/management.md:29
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/management.md:41
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/management.md:43
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/management.md:55
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/management.md:63
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/people.md:39
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/people.md:47
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/people.md:57
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/people.md:61
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/privacy.md:37
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/privacy.md:43
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/privacy.md:47
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/privacy.md:51
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/privacy.md:59
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/processes.md:49
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/processes.md:55
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/processes.md:60
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/requests.md:46
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/requests.md:49
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/requests.md:60
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/roles.md:45
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/roles.md:53
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/skills.md:31
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/skills.md:46
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/skills.md:58
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/skills.md:85
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/task-log.md:50
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/task-log.md:59
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/task-log.md:63
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/task-log.md:69
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/teaching-screens.md:24
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/teaching-screens.md:35
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/teaching-screens.md:40
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/teaching.md:39
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/teaching.md:45
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/teaching.md:50
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/teaching.md:56
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/teaching.md:64
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/testing.md:33
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/testing.md:44
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/testing.md:49
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/testing.md:55
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/work-repositories.md:34
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/work-repositories.md:39
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/work-repositories.md:43
+# left untouched, does not parse as Osy#: ../../Docs/reference/agent/work-repositories.md:53
+# left untouched, does not parse as Osy#: ../../Docs/reference/security/narrowing-a-kits-entity.md:45
+# left untouched, does not parse as Osy#: ../../Docs/reference/ui/machine-translation-kit.md:46
+# left untouched, does not parse as Osy#: ../../Docs/reference/ui/machine-translation-kit.md:52
+# left untouched, does not parse as Osy#: ../../Docs/reference/ui/machine-translation-kit.md:57
+# left untouched, does not parse as Osy#: ../../Docs/reference/ui/machine-translation-kit.md:63
+# left untouched, does not parse as Osy#: ../../Docs/reference/ui/machine-translation-kit.md:73
+# left untouched, does not parse as Osy#: ../../Docs/reference/workflow/process-requests.md:24
+# left untouched, does not parse as Osy#: ../../Docs/reference/workflow/process-requests.md:27
+# left untouched, does not parse as Osy#: ../../Docs/reference/workflow/process-requests.md:48
+# left untouched, does not parse as Osy#: ../../Docs/reference/workflow/process-requests.md:54
+# left untouched, does not parse as Osy#: ../../Docs/reference/workflow/processes-kit.md:24
+# left untouched, does not parse as Osy#: ../../Docs/reference/workflow/processes-kit.md:44
+# left untouched, does not parse as Osy#: ../../Docs/reference/workflow/processes-kit.md:54
+# left untouched, does not parse as Osy#: ../../Docs/reference/workflow/processes-kit.md:61
+# left untouched, does not parse as Osy#: ../../Docs/reference/workflow/processes-kit.md:65
+# left untouched, does not parse as Osy#: ../../Docs/reference/workflow/processes-kit.md:68
+# left untouched, does not parse as Osy#: README.md:11
+# left untouched, does not parse as Osy#: README.md:106
+
+## prose that may name a moved declaration — bare words, not rewritten: read each, and rewrite the ones that mean it
+# ../../Apps/harbour/locales/ar.Osysharp.Privacy.osy:182: FactsOf
+# ../../Apps/harbour/locales/ar.Osysharp.Privacy.osy:183: FactsOf
+# ../../Apps/harbour/locales/ar.Osysharp.Privacy.osy:186: FactsOf
+# ../../Apps/harbour/locales/ar.Osysharp.Privacy.osy:190: FactsOf
+# ../../Apps/harbour/locales/ar.Osysharp.Privacy.osy:194: FactsOf
+# ../../Apps/harbour/locales/ar.Osysharp.Privacy.osy:198: FactsOf
+# ../../Apps/harbour/locales/ar.Osysharp.Privacy.osy:202: FactsOf
+# ../../Apps/harbour/locales/ar.Osysharp.Privacy.osy:206: FactsOf
+# ../../Apps/harbour/locales/sv.Osysharp.Privacy.osy:182: FactsOf
+# ../../Apps/harbour/locales/sv.Osysharp.Privacy.osy:183: FactsOf
+# ../../Apps/harbour/locales/sv.Osysharp.Privacy.osy:186: FactsOf
+# ../../Apps/harbour/locales/sv.Osysharp.Privacy.osy:190: FactsOf
+# ../../Apps/harbour/locales/sv.Osysharp.Privacy.osy:194: FactsOf
+# ../../Apps/harbour/locales/sv.Osysharp.Privacy.osy:198: FactsOf
+# ../../Apps/harbour/locales/sv.Osysharp.Privacy.osy:202: FactsOf
+# ../../Apps/harbour/locales/sv.Osysharp.Privacy.osy:206: FactsOf
+# ../../Apps/spendflow/model/invitations.osy:137: Failed
+# ../../Apps/spendflow/model/notifications.osy:57: Failed
+# ../../Docs/reference/agent/ask.md:11: Failed
+# ../../Docs/reference/agent/budgets.md:11: SetBudget
+# ../../Docs/reference/agent/llm-calls.md:15: CompleteWith
+# ../../Docs/reference/agent/llm-calls.md:15: RequestOf
+# ../../Docs/reference/agent/llm-calls.md:15: StreamWith
+# ../../Docs/reference/agent/llm-calls.md:16: EstimateTokens
+# ../../Docs/reference/agent/llm-calls.md:16: GenerationIsOn
+# ../../Docs/reference/agent/llm-calls.md:16: TextOf
+# ../../Docs/reference/agent/llm-calls.md:17: DefaultModelKey
+# ../../Docs/reference/agent/llm-calls.md:17: RequireModelKey
+# ../../Docs/reference/agent/llm-calls.md:24: ProviderCallsWaiting
+# ../../Docs/reference/agent/llm-calls.md:25: InputWindowOf
+# ../../Docs/reference/agent/llm-scripted-model.md:11: ScriptedAnswer
+# ../../Docs/reference/agent/llm-scripted-model.md:11: ScriptedDecision
+# ../../Docs/reference/agent/llm-scripted-model.md:13: GenerationIsOn
+# ../../Docs/reference/agent/llm-scripted-model.md:14: EveryModelIsScripted
+# ../../Docs/reference/agent/llm-spend.md:12: RemoveBudget
+# ../../Docs/reference/agent/llm-spend.md:12: SetBudget
+# ../../Docs/reference/agent/llm-spend.md:13: SpentIn
+# ../../Docs/reference/agent/llm-spend.md:13: SpentOn
+# ../../Docs/reference/agent/llm-spend.md:15: ForgetModelCallRequester
+# ../../Docs/reference/agent/llm-spend.md:15: ForgetModelCallsBefore
+# ../../Docs/reference/agent/llm-spend.md:15: ModelCallsInFlightFor
+# ../../Docs/reference/agent/llm-spend.md:15: SetModelPrice
+# ../../Docs/reference/agent/llm-spend.md:16: Dollars
+# ../../Docs/reference/agent/llm-spend.md:18: InputWindowOf
+# ../../Docs/reference/agent/llm-spend.md:21: SetModelPrice
+# ../../Docs/reference/agent/llm-typed-answers.md:15: DecideWith
+# ../../Docs/reference/agent/llm-typed-answers.md:15: ExtractJson
+# ../../Docs/reference/agent/llm-typed-answers.md:15: IsJson
+# ../../Docs/reference/agent/llm-typed-answers.md:15: JsonIn
+# ../../Docs/reference/agent/llm-typed-answers.md:16: ExtractJsonFromFile
+# ../../Docs/reference/agent/privacy.md:15: ForgetModelCallRequester
+# ../../Docs/reference/security/narrowing-a-kits-entity.md:15: CostMicros
+# ../agents-testing/model/AgentCast.osy:18: ScriptedAnswer
+# ../agents-testing/model/AgentScript.osy:12: ScriptedAnswer
+# ../agents-testing/package.osy:7: ScriptedAnswer
+# ../agents/model/AgentRun.osy:68: Failed
+# ../agents/tests/model/vendored/AgentCast.osy:19: ScriptedAnswer
+# ../agents/tests/model/vendored/AgentScript.osy:13: ScriptedAnswer
+# ../anthropic/tests/cache-prices.test.osy:63: Dollars
+# ../anthropic/tests/caching.test.osy:207: Dollars
+# README.md:48: Served
+# model/Budgets.osy:47: SetBudget
+# model/Call.osy:229: SetBudget
+# model/Call.osy:230: RunKind
+# model/Call.osy:230: SetBudget
+# model/Call.osy:231: RunScope
+# model/Call.osy:231: SpentOn
+# model/Call.osy:436: EstimateTokens
+# model/Call.osy:436: InputWindowOf
+# model/Call.osy:70: Failed
+# model/Meter.osy:263: RecordOutsideModelCall
+# model/Scripted.osy:10: ScriptedAnswer
+# model/Scripted.osy:95: EveryModelIsScripted
+# model/Scripted.osy:96: ScriptedAnswer
+# tests/designers.test.osy:2: CostMicros
+
+## homes — name, kind, home, as; why; how many references name it
+Admit                                 function  -> LlmWalk             static              # pinned · no references
+AllowedModelsInForce                  function  -> LlmModel            static              # pinned · 15 references in 3 files
+AppDomains                            function  -> LlmServerTool       static              # pinned · 4 references in 1 file
+BrokenStreamSettled                   function  -> LlmWalk             static              # pinned · 3 references in 1 file
+BudgetChangeReason                    function  -> LlmBudget           static              # its users · 2 references in 1 file
+BudgetSentence                        function  -> LlmHold             static              # its users · 1 reference in 1 file
+BudgetsOf                             function  -> LlmBudget           static              # names it most · 2 references in 1 file
+CacheOrderProblem                     function  -> LlmRequest          static              # pinned · 2 references in 2 files
+CachePieces                           function  -> LlmCachePiece       static              # pinned · 1 reference in 1 file
+Cacheable                             function  -> LlmRequest          static              # its one caller · 3 references in 1 file
+CachingOn                             function  -> LlmCaching          static              # returns its type · 6 references in 2 files
+CachingToPrice                        function  -> LlmCaching          static              # returns its type · 1 reference in 1 file
+Capitalised                           function  -> LlmRequest          static              # pinned · 1 reference in 1 file
+ChatsOn                               function  -> LlmModel            static              # pinned · 3 references in 3 files
+Clamp01                               function  -> LlmResponse         static              # its users · 1 reference in 1 file
+ClientOn                              function  -> LlmModel            static              # pinned · 3 references in 3 files
+Clip                                  function  -> ModelCall           static              # its users · 3 references in 2 files
+CompleteWith                          function  -> Llm                 static              # pinned · 10 references in 5 files
+CostMicros                            function  -> LlmPricePoint       static              # pinned · 4 references in 2 files
+CurrentRequester                      function  -> ModelCall           static              # pinned · 5 references in 3 files
+DecideWith                            function  -> Llm                 static              # its users · 2 references in 1 file
+DeciderOn                             function  -> LlmModel            static              # pinned · 1 reference in 1 file
+DecidesOn                             function  -> LlmModel            static              # pinned · 1 reference in 1 file
+DecisionChatRequest                   function  -> LlmRequest          static              # returns its type · 1 reference in 1 file
+DecisionFrom                          function  -> LlmResponse         static              # names it most · 1 reference in 1 file
+DeclaredInputWindowOf                 function  -> ModelPrice          static              # pinned · 1 reference in 1 file
+Declares                              function  -> LlmTaskFacts        static              # its users · 2 references in 1 file
+DefaultModelKey                       function  -> LlmKey              static              # its users · 4 references in 2 files
+Dollars                               function  -> LlmSpend            static              # pinned · 31 references in 15 files
+DomainEntries                         function  -> LlmServerTool       static              # pinned · 1 reference in 1 file
+DomainIsWellFormed                    function  -> LlmServerTool       static              # pinned · 2 references in 1 file
+DomainLine                            function  -> LlmServerTool       static              # pinned · 2 references in 1 file
+DomainWithin                          function  -> LlmServerTool       static              # pinned · 5 references in 1 file
+DomainsBothAllow                      function  -> LlmServerTool       static              # pinned · 1 reference in 1 file
+EstimateTokens                        function  -> LlmRequest          static              # pinned · 20 references in 10 files
+EveryModelIsScripted                  function  -> ScriptedModel       static              # pinned · 12 references in 10 files
+ExtractJson                           function  -> Llm                 static              # its users · 2 references in 1 file
+ExtractJsonFrom                       function  -> Llm                 static              # pinned · 2 references in 1 file
+ExtractJsonFromFile                   function  -> Llm                 static              # pinned · 2 references in 1 file
+FactsOf                               function  -> LlmTaskFacts        static              # returns its type · 3 references in 3 files
+Failed                                function  -> LlmWalk             static              # pinned · 6 references in 3 files
+ForgetModelCallRequester              function  -> ModelCall           static              # pinned · 14 references in 6 files
+ForgetModelCallsBefore                function  -> ModelCall           static              # named in ModelCall's security · 3 references in 2 files
+GenerationIsOn                        function  -> Llm                 static              # pinned · 4 references in 3 files
+GiveBackOrgTokens                     function  -> LlmOrgUsage         static              # pinned · 2 references in 1 file
+HeldKey                               function  -> LlmKey              static              # returns its type · 2 references in 1 file
+HoldModelSpend                        function  -> LlmHold             static              # names it most · 8 references in 2 files
+HoldsCacheableContent                 function  -> LlmRequest          static              # names it most · 2 references in 2 files
+HostOf                                function  -> LlmServerTool       static              # pinned · 2 references in 1 file
+InputWindowOf                         function  -> ModelPrice          static              # pinned · 15 references in 9 files
+IsJson                                function  -> LlmResponse         static              # pinned · 3 references in 1 file
+IsProvidersOwn                        function  -> LlmContentBlock     static              # pinned · 1 reference in 1 file
+JsonIn                                function  -> LlmResponse         static              # pinned · 3 references in 1 file
+KeyFor                                function  -> LlmKey              static              # returns its type · 8 references in 3 files
+KeyWhenNoneNamed                      function  -> LlmKey              static              # returns its type · 4 references in 2 files
+KeyedAdmit                            function  -> LlmWalk             static              # pinned · 4 references in 3 files
+KeyedRouteFor                         function  -> LlmTaskFacts        static              # pinned · 3 references in 1 file
+KeyedRouteOrRefuse                    function  -> LlmTaskFacts        static              # pinned · 4 references in 3 files
+KeyedScopesOf                         function  -> LlmCall             static              # pinned · 2 references in 1 file
+KeyedStepDownOrStop                   function  -> LlmTaskFacts        static              # pinned · 4 references in 3 files
+KeyedStreamOf                         function  -> LlmModel            static              # pinned · 2 references in 1 file
+LastModelMessage                      function  -> LlmMessage          static              # pinned · 1 reference in 1 file
+LimitSentence                         function  -> LlmHold             static              # its users · 1 reference in 1 file
+MakeTurnstile                         function  -> LlmTurnstile        static              # named in LlmTurnstile's security · 2 references in 1 file
+MeterScopeKinds                       function  -> ModelCall           static              # pinned · 1 reference in 1 file
+MillisSince                           function  -> LlmWalk             static              # pinned · 3 references in 1 file
+ModelAllowedByOrganization            function  -> LlmModel            static              # names it most · 2 references in 1 file
+ModelCallsInFlightFor                 function  -> ModelCall           static              # pinned · 4 references in 3 files
+ModelIsOnTheList                      function  -> LlmModel            static              # pinned · 4 references in 2 files
+ModelNamed                            function  -> LlmModel            static              # returns its type · 5 references in 3 files
+MonthlyTokensInForce                  function  -> LlmOrgUsage         static              # pinned · 14 references in 4 files
+MostProviderContinuations             function  -> LlmServerTool       static              # pinned · 1 reference in 1 file
+NoneServed                            function  -> LlmWalk             static              # pinned · 3 references in 3 files
+NoteBudgetRefusal                     function  -> LlmSpend            static              # named in LlmSpend's security · 4 references in 2 files
+OffersARound                          function  -> LlmRequest          static              # names it most · 2 references in 2 files
+OrgPolicyAdmits                       function  -> LlmWalk             static              # its one caller · 1 reference in 1 file
+OutputBound                           function  -> LlmModel            static              # names it most · 4 references in 2 files
+PassTurnstile                         function  -> LlmTurnstile        static              # named in LlmTurnstile's security · 6 references in 2 files
+PeriodOf                              function  -> LlmBudget           static              # pinned · 10 references in 4 files
+PriceAt                               function  -> ModelPrice          static              # pinned · 2 references in 2 files
+PriceOf                               function  -> ModelPrice          static              # pinned · 5 references in 2 files
+PricedAt                              function  -> LlmPricePoint       static              # pinned · 3 references in 1 file
+ProviderCallsWaiting                  function  -> LlmContentBlock     static              # pinned · 5 references in 2 files
+ProviderToolUseTokens                 function  -> LlmServerTool       static              # pinned · 1 reference in 1 file
+ProviderWebDomainsInForce             function  -> LlmServerTool       static              # pinned · 13 references in 4 files
+ProviderWebToolsInForce               function  -> LlmServerTool       static              # pinned · 5 references in 3 files
+ReadsTheFiles                         function  -> LlmWalk             static              # pinned · 2 references in 2 files
+RecordModelCall                       function  -> ModelCall           static              # named in ModelCall's security · 9 references in 3 files
+RecordOutsideModelCall                function  -> OutsideModelCall    static              # pinned · 16 references in 3 files
+RefuseOutsideTheList                  function  -> LlmModel            static              # pinned · 1 reference in 1 file
+RemoveBudget                          function  -> LlmBudget           static              # pinned · 7 references in 3 files
+RequestOf                             function  -> LlmRequest          static              # returns its type · 65 references in 20 files
+RequireCacheOrder                     function  -> LlmRequest          static              # pinned · 3 references in 2 files
+RequireGeneration                     function  -> Llm                 static              # pinned · 3 references in 3 files
+RequireModelKey                       function  -> LlmKey              static              # its users · 3 references in 3 files
+RequireOwnKeyScope                    function  -> LlmKey              static              # its users · 2 references in 1 file
+RequireProviderBlocksInTheModelsTurn  function  -> LlmRequest          static              # pinned · 2 references in 2 files
+RequireProviderWebToolsAllowed        function  -> LlmRequest          static              # pinned · 3 references in 3 files
+RequireServerToolsAllowed             function  -> LlmServerTool       static              # pinned · 1 reference in 1 file
+RequireToolsFromTheAgentsKit          function  -> LlmRequest          static              # pinned · 2 references in 2 files
+RequireWaitingCallsGoOn               function  -> LlmServerTool       static              # pinned · 1 reference in 1 file
+RequireWaitingCallsOffered            function  -> LlmServerTool       static              # pinned · 1 reference in 1 file
+ReservationFor                        function  -> Llm                 static              # its one caller · 1 reference in 1 file
+ReservationForTokens                  function  -> Llm                 static              # its one caller · 1 reference in 1 file
+ReserveOrgTokens                      function  -> LlmOrgUsage         static              # named in LlmOrgUsage's security · 4 references in 2 files
+ReservedInputTokens                   function  -> LlmWalk             static              # pinned · 4 references in 3 files
+ReservedMicrosOf                      function  -> LlmPricePoint       static              # pinned · 3 references in 1 file
+ReservedOutputTokens                  function  -> LlmWalk             static              # pinned · 4 references in 3 files
+ReservedPrice                         function  -> LlmPricePoint       static              # pinned · 2 references in 1 file
+ResultOf                              function  -> LlmServerTool       static              # pinned · 1 reference in 1 file
+RouteFor                              function  -> LlmTaskFacts        static              # names it most · 2 references in 1 file
+RouteOnModels                         function  -> LlmTaskFacts        static              # names it most · 1 reference in 1 file
+RouteOrRefuse                         function  -> LlmTaskFacts        static              # names it most · 1 reference in 1 file
+RunKind                               function  -> LlmCall             static              # pinned · 9 references in 5 files
+RunScope                              function  -> LlmCall             static              # pinned · 9 references in 5 files
+RunScopes                             function  -> LlmCall             static              # pinned · 3 references in 3 files
+RunsTheServerTools                    function  -> LlmWalk             static              # pinned · 2 references in 2 files
+Saw                                   function  -> Llm                 static              # its users · 1 reference in 1 file
+ScopeLine                             function  -> LlmBudget           static              # pinned · 7 references in 3 files
+ScopesOf                              function  -> LlmCall             static              # pinned · 3 references in 2 files
+ScriptedAnswer                        function  -> ScriptedModel       static              # pinned · 408 references in 74 files
+ScriptedDecision                      function  -> ScriptedModel       static              # pinned · 8 references in 4 files
+ScriptedStreamEnding                  function  -> ScriptedModel       static              # its users · 4 references in 2 files
+SentCopyOf                            function  -> LlmRequest          static              # pinned · 3 references in 2 files
+Served                                function  -> LlmWalk             static              # pinned · 4 references in 3 files
+SetBudget                             function  -> LlmBudget           static              # names it most · 48 references in 14 files
+SetModelPrice                         function  -> ModelPrice          static              # named in ModelPrice's security · 20 references in 5 files
+SettleModelSpend                      function  -> LlmSpend            static              # names it most · 16 references in 4 files
+SpentAgainst                          function  -> LlmAllowance        static              # named in LlmAllowance's security · 23 references in 11 files
+SpentFromOutsideIn                    function  -> LlmSpend            static              # names it most · 3 references in 1 file
+SpentIn                               function  -> LlmSpend            static              # names it most · 14 references in 5 files
+SpentOn                               function  -> ModelCall           static              # names it most · 25 references in 13 files
+StabilityRank                         function  -> LlmCachePiece       static              # pinned · 4 references in 1 file
+StepDownOrStop                        function  -> LlmTaskFacts        static              # pinned · no references
+StreamOf                              function  -> LlmModel            static              # pinned · no references
+StreamWith                            function  -> Llm                 static              # its users · 2 references in 1 file
+TextOf                                function  -> LlmResponse         static              # pinned · 4 references in 4 files
+ToolOfAWaitingCall                    function  -> LlmServerTool       static              # pinned · 1 reference in 1 file
+ToolsOnlyThroughAgentsInForce         function  -> LlmToolDefinition   static              # pinned · 10 references in 5 files
+UseTokensOf                           function  -> LlmServerTool       static              # pinned · 2 references in 2 files
+WalkFor                               function  -> LlmWalk             static              # pinned · 3 references in 2 files
+WindowsForTheRouter                   function  -> LlmTaskFacts        static              # its users · 1 reference in 1 file
+WorkflowScope                         function  -> LlmCall             static              # pinned · 3 references in 3 files
+
+## files — each goes to a file of its own, named after it, beside the one it leaves (the layout: a file is about one thing)
+LlmBudgetWindow                       enum      -> model/LlmBudgetWindow.osy # from model/Budgets.osy
+LlmBudget                             entity    -> model/LlmBudget.osy     # from model/Budgets.osy
+LlmBudgetChangeKind                   enum      -> model/LlmBudgetChangeKind.osy # from model/Budgets.osy
+LlmBudgetChange                       entity    -> model/LlmBudgetChange.osy # from model/Budgets.osy
+LlmSpend                              entity    -> model/LlmSpend.osy      # from model/Budgets.osy
+LlmAllowance                          entity    -> model/LlmAllowance.osy  # from model/Budgets.osy
+LlmOrgUsage                           entity    -> model/LlmOrgUsage.osy   # from model/Budgets.osy
+LlmHold                               entity    -> model/LlmHold.osy       # from model/Budgets.osy
+LlmTurnstile                          entity    -> model/LlmTurnstile.osy  # from model/Budgets.osy
+LlmBudgetNearlySpent                  class     -> model/LlmBudgetNearlySpent.osy # from model/Budgets.osy
+LlmBudgetSpent                        class     -> model/LlmBudgetSpent.osy # from model/Budgets.osy
+LlmHoldRefusal                        enum      -> model/LlmHoldRefusal.osy # from model/Budgets.osy
+LlmHoldResult                         class     -> model/LlmHoldResult.osy # from model/Budgets.osy
+LlmBudgetFor                          class     -> model/LlmBudgetFor.osy  # from model/Budgets.osy
+LlmCall                               class     -> model/LlmCall.osy       # from model/Call.osy
+LlmLimit                              class     -> model/LlmLimit.osy      # from model/Call.osy
+LlmResult                             class     -> model/LlmResult.osy     # from model/Call.osy
+LlmRefused                            class     -> model/LlmRefused.osy    # from model/Call.osy
+LlmSwitchedOff                        class     -> model/LlmSwitchedOff.osy # from model/Call.osy
+LlmRouteDenied                        class     -> model/LlmRouteDenied.osy # from model/Call.osy
+LlmBudgetExceeded                     class     -> model/LlmBudgetExceeded.osy # from model/Call.osy
+LlmKeyRefused                         class     -> model/LlmKeyRefused.osy # from model/Call.osy
+LlmBusy                               class     -> model/LlmBusy.osy       # from model/Call.osy
+LlmAnswerUnreadable                   class     -> model/LlmAnswerUnreadable.osy # from model/Call.osy
+LlmPricePoint                         class     -> model/LlmPricePoint.osy # from model/Call.osy
+LlmWalk                               class     -> model/LlmWalk.osy       # from model/Call.osy
+LlmAdmission                          class     -> model/LlmAdmission.osy  # from model/Call.osy
+LlmStreamSeen                         class     -> model/LlmStreamSeen.osy # from model/Call.osy
+LlmBlockKind                          enum      -> model/LlmBlockKind.osy  # from model/Contract.osy
+LlmContentBlock                       class     -> model/LlmContentBlock.osy # from model/Contract.osy
+LlmMessage                            class     -> model/LlmMessage.osy    # from model/Contract.osy
+LlmCacheStability                     enum      -> model/LlmCacheStability.osy # from model/Contract.osy
+LlmSystemSegment                      class     -> model/LlmSystemSegment.osy # from model/Contract.osy
+LlmCacheKind                          enum      -> model/LlmCacheKind.osy  # from model/Contract.osy
+LlmCacheTerm                          class     -> model/LlmCacheTerm.osy  # from model/Contract.osy
+LlmCaching                            class     -> model/LlmCaching.osy    # from model/Contract.osy
+LlmToolDefinition                     class     -> model/LlmToolDefinition.osy # from model/Contract.osy
+LlmToolChoice                         enum      -> model/LlmToolChoice.osy # from model/Contract.osy
+LlmServerToolKind                     enum      -> model/LlmServerToolKind.osy # from model/Contract.osy
+LlmServerTool                         class     -> model/LlmServerTool.osy # from model/Contract.osy
+LlmEffort                             enum      -> model/LlmEffort.osy     # from model/Contract.osy
+LlmThinkingShown                      enum      -> model/LlmThinkingShown.osy # from model/Contract.osy
+LlmRequest                            class     -> model/LlmRequest.osy    # from model/Contract.osy
+LlmStopReason                         enum      -> model/LlmStopReason.osy # from model/Contract.osy
+LlmResponse                           class     -> model/LlmResponse.osy   # from model/Contract.osy
+LlmStreamEventKind                    enum      -> model/LlmStreamEventKind.osy # from model/Contract.osy
+LlmStreamEvent                        class     -> model/LlmStreamEvent.osy # from model/Contract.osy
+ILlmClient                            interface -> model/ILlmClient.osy    # from model/Contract.osy
+LlmDecisionRequest                    class     -> model/LlmDecisionRequest.osy # from model/Contract.osy
+LlmDecisionChoice                     class     -> model/LlmDecisionChoice.osy # from model/Contract.osy
+LlmDecision                           class     -> model/LlmDecision.osy   # from model/Contract.osy
+IDecisionModel                        interface -> model/IDecisionModel.osy # from model/Contract.osy
+LlmOrgReservation                     class     -> model/LlmOrgReservation.osy # from model/Floor.osy
+LlmCachePiece                         class     -> model/LlmCachePiece.osy # from model/Floor.osy
+Decision                              class     -> model/Decision.osy      # from model/Llm.osy
+ModelCallKind                         enum      -> model/ModelCallKind.osy # from model/Meter.osy
+ModelCallOutcome                      enum      -> model/ModelCallOutcome.osy # from model/Meter.osy
+ModelCall                             entity    -> model/ModelCall.osy     # from model/Meter.osy
+ModelPrice                            entity    -> model/ModelPrice.osy    # from model/Meter.osy
+ModelCallOpening                      class     -> model/ModelCallOpening.osy # from model/Meter.osy
+OutsideModelCall                      class     -> model/OutsideModelCall.osy # from model/Meter.osy
+LlmTaskKind                           enum      -> model/LlmTaskKind.osy   # from model/Routing.osy
+LlmLatencySensitivity                 enum      -> model/LlmLatencySensitivity.osy # from model/Routing.osy
+LlmStep                               enum      -> model/LlmStep.osy       # from model/Routing.osy
+LlmTaskFacts                          class     -> model/LlmTaskFacts.osy  # from model/Routing.osy
+LlmModelWindow                        class     -> model/LlmModelWindow.osy # from model/Routing.osy
+LlmRejection                          class     -> model/LlmRejection.osy  # from model/Routing.osy
+LlmRoutingDecision                    class     -> model/LlmRoutingDecision.osy # from model/Routing.osy
+ILlmRouter                            interface -> model/ILlmRouter.osy    # from model/Routing.osy
+ScriptedModel                         class     -> model/ScriptedModel.osy # from model/Scripted.osy
+ScriptedEnding                        enum      -> model/ScriptedEnding.osy # from model/Scripted.osy
+UsesModels                            policy    -> model/UsesModels.osy    # from model/Setup.osy
+ReadsModelUsage                       policy    -> model/ReadsModelUsage.osy # from model/Setup.osy
+ReadsModelUsageOf                     policy    -> model/ReadsModelUsageOf.osy # from model/Setup.osy
+ManagesModelSpend                     policy    -> model/ManagesModelSpend.osy # from model/Setup.osy
+RecordsModelCalls                     policy    -> model/RecordsModelCalls.osy # from model/Setup.osy
+UsesModelKey                          policy    -> model/UsesModelKey.osy  # from model/Setup.osy
+LlmPrice                              class     -> model/LlmPrice.osy      # from model/Setup.osy
+LlmModel                              class     -> model/LlmModel.osy      # from model/Setup.osy
+LlmKey                                class     -> model/LlmKey.osy        # from model/Setup.osy
+LlmOnLimit                            enum      -> model/LlmOnLimit.osy    # from model/Setup.osy
+LlmSetup                              class     -> model/LlmSetup.osy      # from model/Setup.osy
+LlmDecided                            class     -> model/LlmDecided.osy    # from model/Structured.osy
+DecisionEnvelope                      class     -> model/DecisionEnvelope.osy # from model/Structured.osy
+
+## stays
+Decision                              class     # a class with behaviour stays its own type
+DecisionEnvelope                      class     # kept a type of its own: your `keep` line
+IDecisionModel                        interface # an interface stays its own type
+ILlmClient                            interface # an interface stays its own type
+ILlmRouter                            interface # an interface stays its own type
+Llm                                   class     # a class with behaviour stays its own type
+LlmAdmission                          class     # kept a type of its own: your `keep` line
+LlmAllowance                          entity    # a type of its own
+LlmAnswerUnreadable                   class     # kept a type of its own: your `keep` line
+LlmBlockKind                          enum      # an enum keeps its name and place (it may type a stored field)
+LlmBudget                             entity    # a type of its own
+LlmBudgetChange                       entity    # a type of its own
+LlmBudgetChangeKind                   enum      # an enum keeps its name and place (it may type a stored field)
+LlmBudgetExceeded                     class     # kept a type of its own: your `keep` line
+LlmBudgetFor                          class     # kept a type of its own: your `keep` line
+LlmBudgetNearlySpent                  class     # its full name is a stored key — every event raised keeps `Osysharp.Llm.LlmBudgetNearlySpent`, and its webhook name is made from it — and no migration line renames one
+LlmBudgetSpent                        class     # its full name is a stored key — every event raised keeps `Osysharp.Llm.LlmBudgetSpent`, and its webhook name is made from it — and no migration line renames one
+LlmBudgetWindow                       enum      # an enum keeps its name and place (it may type a stored field)
+LlmBusy                               class     # kept a type of its own: your `keep` line
+LlmCacheKind                          enum      # an enum keeps its name and place (it may type a stored field)
+LlmCachePiece                         class     # a class the plan gives members stays its own type
+LlmCacheStability                     enum      # an enum keeps its name and place (it may type a stored field)
+LlmCacheTerm                          class     # kept a type of its own: your `keep` line
+LlmCaching                            class     # a class with behaviour stays its own type
+LlmCall                               class     # a class the plan gives members stays its own type
+LlmContentBlock                       class     # a class the plan gives members stays its own type
+LlmDecided                            class     # kept a type of its own: your `keep` line
+LlmDecision                           class     # kept a type of its own: your `keep` line
+LlmDecisionChoice                     class     # kept a type of its own: your `keep` line
+LlmDecisionRequest                    class     # kept a type of its own: your `keep` line
+LlmEffort                             enum      # an enum keeps its name and place (it may type a stored field)
+LlmHold                               entity    # a type of its own
+LlmHoldRefusal                        enum      # an enum keeps its name and place (it may type a stored field)
+LlmHoldResult                         class     # kept a type of its own: your `keep` line
+LlmKey                                class     # a class with behaviour stays its own type
+LlmKeyRefused                         class     # kept a type of its own: your `keep` line
+LlmLatencySensitivity                 enum      # an enum keeps its name and place (it may type a stored field)
+LlmLimit                              class     # kept a type of its own: your `keep` line
+LlmMessage                            class     # a class the plan gives members stays its own type
+LlmModel                              class     # a class with behaviour stays its own type
+LlmModelWindow                        class     # kept a type of its own: your `keep` line
+LlmOnLimit                            enum      # an enum keeps its name and place (it may type a stored field)
+LlmOrgReservation                     class     # kept a type of its own: your `keep` line
+LlmOrgUsage                           entity    # a type of its own
+LlmPrice                              class     # kept a type of its own: your `keep` line
+LlmPricePoint                         class     # a class the plan gives members stays its own type
+LlmRefused                            class     # kept a type of its own: your `keep` line
+LlmRejection                          class     # kept a type of its own: your `keep` line
+LlmRequest                            class     # a class the plan gives members stays its own type
+LlmResponse                           class     # a class the plan gives members stays its own type
+LlmResult                             class     # a class with behaviour stays its own type
+LlmRouteDenied                        class     # kept a type of its own: your `keep` line
+LlmRoutingDecision                    class     # kept a type of its own: your `keep` line
+LlmServerTool                         class     # a class the plan gives members stays its own type
+LlmServerToolKind                     enum      # an enum keeps its name and place (it may type a stored field)
+LlmSetup                              class     # its full name is a stored key — `Osysharp.Llm.LlmSetup.<Field>` keys the organization's policy rules and their exceptions — and no migration line renames one
+LlmSpend                              entity    # a type of its own
+LlmStep                               enum      # an enum keeps its name and place (it may type a stored field)
+LlmStopReason                         enum      # an enum keeps its name and place (it may type a stored field)
+LlmStreamEvent                        class     # kept a type of its own: your `keep` line
+LlmStreamEventKind                    enum      # an enum keeps its name and place (it may type a stored field)
+LlmStreamSeen                         class     # kept a type of its own: your `keep` line
+LlmSwitchedOff                        class     # kept a type of its own: your `keep` line
+LlmSystemSegment                      class     # kept a type of its own: your `keep` line
+LlmTaskFacts                          class     # a class with behaviour stays its own type
+LlmTaskKind                           enum      # an enum keeps its name and place (it may type a stored field)
+LlmThinkingShown                      enum      # an enum keeps its name and place (it may type a stored field)
+LlmToolChoice                         enum      # an enum keeps its name and place (it may type a stored field)
+LlmToolDefinition                     class     # a class the plan gives members stays its own type
+LlmTurnstile                          entity    # a type of its own
+LlmWalk                               class     # a class the plan gives members stays its own type
+ManagesModelSpend                     policy    # a virtual or supplied policy is answered by its top-level name; it stays (design §2.3)
+ModelCall                             entity    # a type of its own
+ModelCallKind                         enum      # an enum keeps its name and place (it may type a stored field)
+ModelCallOpening                      class     # kept a type of its own: your `keep` line
+ModelCallOutcome                      enum      # an enum keeps its name and place (it may type a stored field)
+ModelPrice                            entity    # a type of its own
+OutsideModelCall                      class     # a class the plan gives members stays its own type
+ReadsModelUsage                       policy    # a virtual or supplied policy is answered by its top-level name; it stays (design §2.3)
+ReadsModelUsageOf                     policy    # a virtual or supplied policy is answered by its top-level name; it stays (design §2.3)
+RecordsModelCalls                     policy    # a virtual or supplied policy is answered by its top-level name; it stays (design §2.3)
+Scripted                              class     # a class with behaviour stays its own type
+ScriptedEnding                        enum      # an enum keeps its name and place (it may type a stored field)
+ScriptedModel                         class     # a class with behaviour stays its own type
+UsesModelKey                          policy    # a virtual or supplied policy is answered by its top-level name; it stays (design §2.3)
+UsesModels                            policy    # a virtual or supplied policy is answered by its top-level name; it stays (design §2.3)
+
+## ties — nothing is guessed: each stays where it is until you pin it
+
+## no home — nothing ties it to one of the folder's types; it stays
+
+## could be instance — its first parameter is its home, but it is published by name, a saga undo calls it, it has overloads, a caller passes null or it is [JudgedFor] a parameter, so it stays static
+
+## could be private — every reference is inside its home; the tool never narrows, a reviewer may (`private <Name>` under "pins")
+BudgetChangeReason
+BudgetSentence
+Cacheable
+Capitalised
+Clamp01
+DecideWith
+DeclaredInputWindowOf
+Declares
+DomainIsWellFormed
+DomainLine
+DomainWithin
+ExtractJson
+ExtractJsonFrom
+ExtractJsonFromFile
+HeldKey
+HostOf
+KeyedRouteFor
+LimitSentence
+MillisSince
+OrgPolicyAdmits
+PricedAt
+ProviderToolUseTokens
+RequireGeneration
+RequireOwnKeyScope
+ReservationFor
+ReservationForTokens
+RouteOnModels
+Saw
+StreamWith
+ToolOfAWaitingCall
+WindowsForTheRouter
+
+## internal components — public, and drawn only by the package's own components: --apply writes `internal component` (a public component is the package's surface; draw it from an app, or name it in the package's docs, to keep it public)
+
+## pins
+# The call path: a call's walk over the router's candidates.
+pin Admit -> LlmWalk
+# What the organization's settings hold in force: read beside what each one governs (LlmSetup's full name is a stored key).
+pin AllowedModelsInForce -> LlmModel
+# The provider's own tools and the domains they may reach.
+pin AppDomains -> LlmServerTool
+pin BrokenStreamSettled -> LlmWalk
+pin CacheOrderProblem -> LlmRequest
+pin CachePieces -> LlmCachePiece
+pin Capitalised -> LlmRequest
+# A model of the app's, on the key a call runs on.
+pin ChatsOn -> LlmModel
+pin ClientOn -> LlmModel
+pin CompleteWith -> Llm
+pin CostMicros -> LlmPricePoint
+pin CurrentRequester -> ModelCall
+pin DeciderOn -> LlmModel
+pin DecidesOn -> LlmModel
+pin DeclaredInputWindowOf -> ModelPrice
+pin Dollars -> LlmSpend
+pin DomainEntries -> LlmServerTool
+pin DomainIsWellFormed -> LlmServerTool
+pin DomainLine -> LlmServerTool
+pin DomainWithin -> LlmServerTool
+pin DomainsBothAllow -> LlmServerTool
+# What a request may carry, checked before anything is sent.
+pin EstimateTokens -> LlmRequest
+# The scripted model, for tests.
+pin EveryModelIsScripted -> ScriptedModel
+pin ExtractJsonFrom -> Llm
+pin ExtractJsonFromFile -> Llm
+pin Failed -> LlmWalk
+pin ForgetModelCallRequester -> ModelCall
+pin GenerationIsOn -> Llm
+pin GiveBackOrgTokens -> LlmOrgUsage
+pin HostOf -> LlmServerTool
+pin InputWindowOf -> ModelPrice
+pin IsJson -> LlmResponse
+pin IsProvidersOwn -> LlmContentBlock
+pin JsonIn -> LlmResponse
+pin KeyedAdmit -> LlmWalk
+pin KeyedRouteFor -> LlmTaskFacts
+pin KeyedRouteOrRefuse -> LlmTaskFacts
+pin KeyedScopesOf -> LlmCall
+pin KeyedStepDownOrStop -> LlmTaskFacts
+pin KeyedStreamOf -> LlmModel
+pin LastModelMessage -> LlmMessage
+pin MeterScopeKinds -> ModelCall
+pin MillisSince -> LlmWalk
+pin ModelCallsInFlightFor -> ModelCall
+pin ModelIsOnTheList -> LlmModel
+pin MonthlyTokensInForce -> LlmOrgUsage
+pin MostProviderContinuations -> LlmServerTool
+pin NoneServed -> LlmWalk
+# Budgets, spend and the meter.
+pin PeriodOf -> LlmBudget
+pin PriceAt -> ModelPrice
+# Prices: a price point and what it costs.
+pin PriceOf -> ModelPrice
+pin PricedAt -> LlmPricePoint
+pin ProviderCallsWaiting -> LlmContentBlock
+pin ProviderToolUseTokens -> LlmServerTool
+pin ProviderWebDomainsInForce -> LlmServerTool
+pin ProviderWebToolsInForce -> LlmServerTool
+pin ReadsTheFiles -> LlmWalk
+pin RecordOutsideModelCall -> OutsideModelCall
+pin RefuseOutsideTheList -> LlmModel
+pin RemoveBudget -> LlmBudget
+pin RequireCacheOrder -> LlmRequest
+pin RequireGeneration -> Llm
+pin RequireProviderBlocksInTheModelsTurn -> LlmRequest
+pin RequireProviderWebToolsAllowed -> LlmRequest
+pin RequireServerToolsAllowed -> LlmServerTool
+pin RequireToolsFromTheAgentsKit -> LlmRequest
+pin RequireWaitingCallsGoOn -> LlmServerTool
+pin RequireWaitingCallsOffered -> LlmServerTool
+pin ReservedInputTokens -> LlmWalk
+pin ReservedMicrosOf -> LlmPricePoint
+pin ReservedOutputTokens -> LlmWalk
+pin ReservedPrice -> LlmPricePoint
+pin ResultOf -> LlmServerTool
+# A call's scopes: what it is charged to.
+pin RunKind -> LlmCall
+pin RunScope -> LlmCall
+pin RunScopes -> LlmCall
+pin RunsTheServerTools -> LlmWalk
+pin ScopeLine -> LlmBudget
+pin ScopesOf -> LlmCall
+pin ScriptedAnswer -> ScriptedModel
+pin ScriptedDecision -> ScriptedModel
+pin SentCopyOf -> LlmRequest
+pin Served -> LlmWalk
+pin StabilityRank -> LlmCachePiece
+pin StepDownOrStop -> LlmTaskFacts
+pin StreamOf -> LlmModel
+pin TextOf -> LlmResponse
+pin ToolOfAWaitingCall -> LlmServerTool
+pin ToolsOnlyThroughAgentsInForce -> LlmToolDefinition
+pin UseTokensOf -> LlmServerTool
+pin WalkFor -> LlmWalk
+pin WorkflowScope -> LlmCall
+# Every data class stays a type of its own (batches 22, 48): nothing is nested.
+keep DecisionEnvelope
+keep LlmAdmission
+keep LlmAnswerUnreadable
+keep LlmBudgetExceeded
+keep LlmBudgetFor
+keep LlmBusy
+keep LlmCacheTerm
+keep LlmDecided
+keep LlmDecision
+keep LlmDecisionChoice
+keep LlmDecisionRequest
+keep LlmHoldResult
+keep LlmKeyRefused
+keep LlmLimit
+keep LlmModelWindow
+keep LlmOrgReservation
+keep LlmPrice
+keep LlmRefused
+keep LlmRejection
+keep LlmRouteDenied
+keep LlmRoutingDecision
+keep LlmStreamEvent
+keep LlmStreamSeen
+keep LlmSwitchedOff
+keep LlmSystemSegment
+keep ModelCallOpening
+
+## rename list — old name, the tool's proposal, the name it gets. Edit the third column to choose another.
+Admit                                 LlmWalk.Admit                                    LlmWalk.Admit
+AllowedModelsInForce                  LlmModel.AllowedModelsInForce                    LlmModel.AllowedInForce                          # yours
+AppDomains                            LlmServerTool.AppDomains                         LlmServerTool.AppDomains
+BrokenStreamSettled                   LlmWalk.BrokenStreamSettled                      LlmWalk.BrokenStreamSettled
+BudgetChangeReason                    LlmBudget.ChangeReason                           LlmBudget.ChangeReason
+BudgetSentence                        LlmHold.BudgetSentence                           LlmHold.BudgetSentence
+BudgetsOf                             LlmBudget.BudgetsOf                              LlmBudget.CoveringScopes                         # needs a name: a lone preposition (`Of`); yours
+CacheOrderProblem                     LlmRequest.CacheOrderProblem                     LlmRequest.CacheOrderProblem
+CachePieces                           LlmCachePiece.CachePieces                        LlmCachePiece.InRequest                          # yours
+Cacheable                             LlmRequest.Cacheable                             LlmRequest.Cacheable
+CachingOn                             LlmCaching.CachingOn                             LlmCaching.ForModel                              # needs a name: a lone preposition (`On`); yours
+CachingToPrice                        LlmCaching.ToPrice                               LlmCaching.ToPrice
+Capitalised                           LlmRequest.Capitalised                           LlmRequest.Capitalised
+ChatsOn                               LlmModel.ChatsOn                                 LlmModel.ChatsOn
+Clamp01                               LlmResponse.Clamp01                              LlmResponse.Clamp01
+ClientOn                              LlmModel.ClientOn                                LlmModel.ClientOn
+Clip                                  ModelCall.Clip                                   ModelCall.Clip
+CompleteWith                          Llm.CompleteWith                                 Llm.CompleteWith
+CostMicros                            LlmPricePoint.CostMicros                         LlmPricePoint.CostMicros
+CurrentRequester                      ModelCall.CurrentRequester                       ModelCall.CurrentRequester
+DecideWith                            Llm.DecideWith                                   Llm.DecideWith
+DeciderOn                             LlmModel.DeciderOn                               LlmModel.DeciderOn
+DecidesOn                             LlmModel.DecidesOn                               LlmModel.DecidesOn
+DecisionChatRequest                   LlmRequest.DecisionChatRequest                   LlmRequest.DecisionChatRequest
+DecisionFrom                          LlmResponse.DecisionFrom                         LlmResponse.DecisionFrom
+DeclaredInputWindowOf                 ModelPrice.DeclaredInputWindowOf                 ModelPrice.DeclaredInputWindowOf
+Declares                              LlmTaskFacts.Declares                            LlmTaskFacts.Declares
+DefaultModelKey                       LlmKey.DefaultModelKey                           LlmKey.DefaultId                                 # yours
+Dollars                               LlmSpend.Dollars                                 LlmSpend.Dollars
+DomainEntries                         LlmServerTool.DomainEntries                      LlmServerTool.DomainEntries
+DomainIsWellFormed                    LlmServerTool.DomainIsWellFormed                 LlmServerTool.DomainIsWellFormed
+DomainLine                            LlmServerTool.DomainLine                         LlmServerTool.DomainLine
+DomainWithin                          LlmServerTool.DomainWithin                       LlmServerTool.DomainWithin
+DomainsBothAllow                      LlmServerTool.DomainsBothAllow                   LlmServerTool.DomainsBothAllow
+EstimateTokens                        LlmRequest.EstimateTokens                        LlmRequest.EstimateTokens
+EveryModelIsScripted                  ScriptedModel.EveryModelIsScripted               ScriptedModel.EveryModelIsScripted
+ExtractJson                           Llm.ExtractJson                                  Llm.ExtractJson
+ExtractJsonFrom                       Llm.ExtractJsonFrom                              Llm.ExtractJsonFrom
+ExtractJsonFromFile                   Llm.ExtractJsonFromFile                          Llm.ExtractJsonFromFile
+FactsOf                               LlmTaskFacts.FactsOf                             LlmTaskFacts.ForRequest                          # needs a name: a lone preposition (`Of`); yours
+Failed                                LlmWalk.Failed                                   LlmWalk.Failed
+ForgetModelCallRequester              ModelCall.ForgetRequester                        ModelCall.ForgetRequester
+ForgetModelCallsBefore                ModelCall.ForgetBefore                           ModelCall.ForgetBefore
+GenerationIsOn                        Llm.GenerationIsOn                               Llm.GenerationIsOn
+GiveBackOrgTokens                     LlmOrgUsage.GiveBackOrgTokens                    LlmOrgUsage.GiveBack                             # yours
+HeldKey                               LlmKey.HeldKey                                   LlmKey.HeldKey
+HoldModelSpend                        LlmHold.ModelSpend                               LlmHold.Acquire                                  # yours
+HoldsCacheableContent                 LlmRequest.HoldsCacheableContent                 LlmRequest.HoldsCacheableContent
+HostOf                                LlmServerTool.HostOf                             LlmServerTool.HostOf
+InputWindowOf                         ModelPrice.InputWindowOf                         ModelPrice.InputWindowOf
+IsJson                                LlmResponse.IsJson                               LlmResponse.IsJson
+IsProvidersOwn                        LlmContentBlock.IsProvidersOwn                   LlmContentBlock.IsProvidersOwn
+JsonIn                                LlmResponse.JsonIn                               LlmResponse.JsonIn
+KeyFor                                LlmKey.KeyFor                                    LlmKey.ForCall                                   # needs a name: a lone preposition (`For`); yours
+KeyWhenNoneNamed                      LlmKey.WhenNoneNamed                             LlmKey.WhenNoneNamed
+KeyedAdmit                            LlmWalk.KeyedAdmit                               LlmWalk.KeyedAdmit
+KeyedRouteFor                         LlmTaskFacts.KeyedRouteFor                       LlmTaskFacts.KeyedRouteFor
+KeyedRouteOrRefuse                    LlmTaskFacts.KeyedRouteOrRefuse                  LlmTaskFacts.KeyedRouteOrRefuse
+KeyedScopesOf                         LlmCall.KeyedScopesOf                            LlmCall.KeyedScopesOf
+KeyedStepDownOrStop                   LlmTaskFacts.KeyedStepDownOrStop                 LlmTaskFacts.KeyedStepDownOrStop
+KeyedStreamOf                         LlmModel.KeyedStreamOf                           LlmModel.KeyedStreamOf
+LastModelMessage                      LlmMessage.LastModelMessage                      LlmMessage.LastFromModel                         # yours
+LimitSentence                         LlmHold.LimitSentence                            LlmHold.LimitSentence
+MakeTurnstile                         LlmTurnstile.MakeTurnstile                       LlmTurnstile.Make                                # yours
+MeterScopeKinds                       ModelCall.MeterScopeKinds                        ModelCall.MeterScopeKinds
+MillisSince                           LlmWalk.MillisSince                              LlmWalk.MillisSince
+ModelAllowedByOrganization            LlmModel.AllowedByOrganization                   LlmModel.AllowedByOrganization
+ModelCallsInFlightFor                 ModelCall.InFlightFor                            ModelCall.InFlightFor
+ModelIsOnTheList                      LlmModel.IsOnTheList                             LlmModel.IsOnTheList
+ModelNamed                            LlmModel.ModelNamed                              LlmModel.Named                                   # needs a name: one word (candidate `Named`); yours
+MonthlyTokensInForce                  LlmOrgUsage.MonthlyTokensInForce                 LlmOrgUsage.MonthlyTokensInForce
+MostProviderContinuations             LlmServerTool.MostProviderContinuations          LlmServerTool.MostProviderContinuations
+NoneServed                            LlmWalk.NoneServed                               LlmWalk.NoneServed
+NoteBudgetRefusal                     LlmSpend.NoteBudgetRefusal                       LlmSpend.NoteBudgetRefusal
+OffersARound                          LlmRequest.OffersARound                          LlmRequest.OffersARound
+OrgPolicyAdmits                       LlmWalk.OrgPolicyAdmits                          LlmWalk.OrgPolicyAdmits
+OutputBound                           LlmModel.OutputBound                             LlmModel.OutputBound
+PassTurnstile                         LlmTurnstile.PassTurnstile                       LlmTurnstile.Pass                                # yours
+PeriodOf                              LlmBudget.PeriodOf                               LlmBudget.PeriodOf
+PriceAt                               ModelPrice.PriceAt                               ModelPrice.InForceAt                             # needs a name: a lone preposition (`At`); yours
+PriceOf                               ModelPrice.PriceOf                               ModelPrice.InForce                               # needs a name: a lone preposition (`Of`); yours
+PricedAt                              LlmPricePoint.PricedAt                           LlmPricePoint.PricedAt
+ProviderCallsWaiting                  LlmContentBlock.ProviderCallsWaiting             LlmContentBlock.ProviderCallsWaiting
+ProviderToolUseTokens                 LlmServerTool.ProviderToolUseTokens              LlmServerTool.ProviderToolUseTokens
+ProviderWebDomainsInForce             LlmServerTool.ProviderWebDomainsInForce          LlmServerTool.WebDomainsInForce                  # yours
+ProviderWebToolsInForce               LlmServerTool.ProviderWebToolsInForce            LlmServerTool.WebToolsInForce                    # yours
+ReadsTheFiles                         LlmWalk.ReadsTheFiles                            LlmWalk.ReadsTheFiles
+RecordModelCall                       ModelCall.RecordModelCall                        ModelCall.Record                                 # needs a name: one word (candidate `Record`); yours
+RecordOutsideModelCall                OutsideModelCall.RecordOutsideModelCall          OutsideModelCall.Record                          # needs a name: one word (candidate `Record`); yours
+RefuseOutsideTheList                  LlmModel.RefuseOutsideTheList                    LlmModel.RefuseOutsideTheList
+RemoveBudget                          LlmBudget.RemoveBudget                           LlmBudget.Withdraw                               # yours
+RequestOf                             LlmRequest.RequestOf                             LlmRequest.FromPrompt                            # needs a name: a lone preposition (`Of`); yours
+RequireCacheOrder                     LlmRequest.RequireCacheOrder                     LlmRequest.RequireCacheOrder
+RequireGeneration                     Llm.RequireGeneration                            Llm.RequireGeneration
+RequireModelKey                       LlmKey.RequireModelKey                           LlmKey.RequireHeld                               # yours
+RequireOwnKeyScope                    LlmKey.RequireOwnKeyScope                        LlmKey.RequireOwnKeyScope
+RequireProviderBlocksInTheModelsTurn  LlmRequest.RequireProviderBlocksInTheModelsTurn  LlmRequest.RequireProviderBlocksInTheModelsTurn
+RequireProviderWebToolsAllowed        LlmRequest.RequireProviderWebToolsAllowed        LlmRequest.RequireProviderWebToolsAllowed
+RequireServerToolsAllowed             LlmServerTool.RequireServerToolsAllowed          LlmServerTool.RequireAllowed                     # yours
+RequireToolsFromTheAgentsKit          LlmRequest.RequireToolsFromTheAgentsKit          LlmRequest.RequireToolsFromTheAgentsKit
+RequireWaitingCallsGoOn               LlmServerTool.RequireWaitingCallsGoOn            LlmServerTool.RequireWaitingCallsGoOn
+RequireWaitingCallsOffered            LlmServerTool.RequireWaitingCallsOffered         LlmServerTool.RequireWaitingCallsOffered
+ReservationFor                        Llm.ReservationFor                               Llm.ReservationFor
+ReservationForTokens                  Llm.ReservationForTokens                         Llm.ReservationForTokens
+ReserveOrgTokens                      LlmOrgUsage.ReserveOrgTokens                     LlmOrgUsage.Reserve                              # yours
+ReservedInputTokens                   LlmWalk.ReservedInputTokens                      LlmWalk.ReservedInputTokens
+ReservedMicrosOf                      LlmPricePoint.ReservedMicrosOf                   LlmPricePoint.ReservedMicrosOf
+ReservedOutputTokens                  LlmWalk.ReservedOutputTokens                     LlmWalk.ReservedOutputTokens
+ReservedPrice                         LlmPricePoint.ReservedPrice                      LlmPricePoint.ReservedPrice
+ResultOf                              LlmServerTool.ResultOf                           LlmServerTool.ResultOf
+RouteFor                              LlmTaskFacts.RouteFor                            LlmTaskFacts.RouteFor
+RouteOnModels                         LlmTaskFacts.RouteOnModels                       LlmTaskFacts.RouteOnModels
+RouteOrRefuse                         LlmTaskFacts.RouteOrRefuse                       LlmTaskFacts.RouteOrRefuse
+RunKind                               LlmCall.RunKind                                  LlmCall.RunKind
+RunScope                              LlmCall.RunScope                                 LlmCall.RunScope
+RunScopes                             LlmCall.RunScopes                                LlmCall.RunScopes
+RunsTheServerTools                    LlmWalk.RunsTheServerTools                       LlmWalk.RunsTheServerTools
+Saw                                   Llm.Saw                                          Llm.Saw
+ScopeLine                             LlmBudget.ScopeLine                              LlmBudget.ScopeLine
+ScopesOf                              LlmCall.ScopesOf                                 LlmCall.ScopesOf
+ScriptedAnswer                        ScriptedModel.ScriptedAnswer                     ScriptedModel.AnswerFor                          # needs a name: another type's name (`Answer`); yours
+ScriptedDecision                      ScriptedModel.ScriptedDecision                   ScriptedModel.DecisionFor                        # needs a name: another type's name (`Decision`); yours
+ScriptedStreamEnding                  ScriptedModel.StreamEnding                       ScriptedModel.StreamEnding
+SentCopyOf                            LlmRequest.SentCopyOf                            LlmRequest.SentCopyOf
+Served                                LlmWalk.Served                                   LlmWalk.Served
+SetBudget                             LlmBudget.SetBudget                              LlmBudget.Set                                    # yours
+SetModelPrice                         ModelPrice.SetModelPrice                         ModelPrice.Set                                   # needs a name: one word (candidate `Set`); yours
+SettleModelSpend                      LlmSpend.SettleModelSpend                        LlmSpend.Settle                                  # yours
+SpentAgainst                          LlmAllowance.SpentAgainst                        LlmAllowance.SpentAgainst
+SpentFromOutsideIn                    LlmSpend.SpentFromOutsideIn                      LlmSpend.SpentFromOutsideIn
+SpentIn                               LlmSpend.SpentIn                                 LlmSpend.SpentIn
+SpentOn                               ModelCall.SpentOn                                ModelCall.SpentOn
+StabilityRank                         LlmCachePiece.StabilityRank                      LlmCachePiece.StabilityRank
+StepDownOrStop                        LlmTaskFacts.StepDownOrStop                      LlmTaskFacts.StepDownOrStop
+StreamOf                              LlmModel.StreamOf                                LlmModel.StreamOf
+StreamWith                            Llm.StreamWith                                   Llm.StreamWith
+TextOf                                LlmResponse.TextOf                               LlmResponse.TextOf
+ToolOfAWaitingCall                    LlmServerTool.OfAWaitingCall                     LlmServerTool.ToolOfAWaitingCall                 # yours
+ToolsOnlyThroughAgentsInForce         LlmToolDefinition.ToolsOnlyThroughAgentsInForce  LlmToolDefinition.OnlyThroughAgentsInForce       # yours
+UseTokensOf                           LlmServerTool.UseTokensOf                        LlmServerTool.UseTokensOf
+WalkFor                               LlmWalk.WalkFor                                  LlmWalk.ForRequest                               # needs a name: a lone preposition (`For`); yours
+WindowsForTheRouter                   LlmTaskFacts.WindowsForTheRouter                 LlmTaskFacts.WindowsForTheRouter
+WorkflowScope                         LlmCall.WorkflowScope                            LlmCall.WorkflowScope

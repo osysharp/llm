@@ -1,0 +1,157 @@
+namespace Osysharp.Llm;
+
+/// One model the app has credentials for.
+///
+///     new LlmModel { Name = "Fast", Client = new AnthropicClient { ApiKey = Secret.Anthropic }, Model = "claude-haiku-4-5",
+///                    Price = new LlmPrice { Input = 1, Output = 5 } }
+public class LlmModel {
+  /// The app's own name for it — "Fast", "Strong". What a call asks for, what a router orders, what the meter records.
+  public string Name = "";
+  /// The provider's id for it — "claude-haiku-4-5". What the provider is sent.
+  public string Model = "";
+  /// Who serves text and tool calls with it. Null for a model that only decides.
+  public ILlmClient? Client;
+  /// Who serves typed decisions with it (`Llm.Decide<T>`). Null for a model that only chats — it can still be asked to
+  /// decide, through `Client`.
+  public IDecisionModel? Decider;
+  /// What it costs, until the price book has a row for it (`ModelPrice.Set`). All zero: its calls are metered at no cost.
+  public LlmPrice Price = new LlmPrice();
+  /// The most tokens an answer may run to when the call does not say — what a reservation assumes.
+  public int MaxOutputTokens = 4096;
+  /// How many calls may be on their way to this model at once. 0: no cap. A call past the cap moves to the next
+  /// candidate, or is refused when there is none.
+  public int MaxConcurrent = 0;
+
+  // What a record of a call is written from. A setting is confined like a secret — its fields are not copied out — so
+  // the three facts a meter row needs are answered here, by the model itself.
+  public string NameOf() { return Name; }
+  public string ProviderModel() { return Model; }
+  /// The price it is declared at, what it leaves unsaid read from its provider's cache (`Caching()`): exact on every
+  /// provider that declares one.
+  public LlmPricePoint DeclaredPrice() {
+    var caching = Caching();
+    return new LlmPricePoint { Input = Price.Input, Output = Price.Output,
+                               CacheRead = Price.CacheRead ?? caching.DefaultCacheRead(Price.Input),
+                               CacheWrite = Price.CacheWrite ?? caching.DefaultCacheWrite(Price.Input),
+                               CacheWriteHour = Price.CacheWriteHour ?? caching.DefaultCacheWriteLong(Price.Input),
+                               WebSearch = Price.WebSearch, WebFetch = Price.WebFetch, InputWindow = DeclaredInputWindow() };
+  }
+
+  /// Its input window as the app's declaration says it (`LlmPrice.InputWindow`), else as its provider declares it for
+  /// `Model` (`ILlmClient.InputWindowOf`); 0 when neither says. The price book's row, when it says one, wins over both:
+  /// `ModelPrice.InputWindowOf(model)` is the one answer.
+  public int DeclaredInputWindow() {
+    if (Price.InputWindow > 0) { return Price.InputWindow; }
+    var said = Client == null ? 0 : Client!.InputWindowOf(Model);
+    return said > 0 ? said : 0;
+  }
+  public bool Chats() { return Client != null; }
+  public bool Decides() { return Decider != null; }
+
+  /// ⭐ THE EFFORTS IT TAKES (`LlmRequest.Effort`), lowest first, as its provider declares them for `Model`
+  /// (`ILlmClient.EffortsOf`) — what a picker offers. Empty: it takes none, and a request's effort is not sent to it. Empty
+  /// too for a model that only decides.
+  public List<LlmEffort> Efforts() { return Client == null ? [] : Client!.EffortsOf(Model); }
+
+  /// Whether it thinks on a call (`ILlmClient.Thinks`): adaptive thinking, the model deciding how much, up to the effort.
+  public bool Thinks() { return Client != null && Client!.Thinks(Model); }
+
+  /// ⭐ HOW ITS PROMPTS ARE CACHED (`LlmCaching`), as its provider declares it for `Model` (`ILlmClient.CachingOf`): the
+  /// kind, the lifetimes and what a write for each costs, the shortest prefix that caches, and what a read costs. Kind
+  /// `None` for a model that only decides.
+  public LlmCaching Caching() { return Client == null ? new LlmCaching() : Client!.CachingOf(Model); }
+
+  /// ⭐ THE PROVIDER'S OWN TOOLS IT RUNS (`LlmServerToolKind`: web search, web fetch), as its provider declares them for
+  /// `Model` (`ILlmClient.ServerToolsOf`). Empty: none — a request that offers one is never sent to it. Empty too for a
+  /// model that only decides.
+  public List<LlmServerToolKind> ServerTools() { return Client == null ? [] : Client!.ServerToolsOf(Model); }
+
+  /// Whether its provider can send it the provider's own tools `request` offers exactly as written — each kind and each
+  /// list of domains (`ILlmClient.SendsServerTools`). False for a model that only decides.
+  public bool SendsServerTools(LlmRequest request) { return Client != null && Client!.SendsServerTools(Model, request); }
+
+  /// ⭐ THE FILES IT READS — `Image` (a picture), `Document` (a PDF) — as its provider declares them for `Model`
+  /// (`ILlmClient.FilesOf`). Empty: none — a request carrying one is never sent to it. Empty too for a model that only
+  /// decides.
+  public List<LlmBlockKind> Files() { return Client == null ? [] : Client!.FilesOf(Model); }
+
+  /// Whether a model can chat on this call: through the key's client when it runs on one, else through its own.
+  public static bool ChatsOn(LlmModel model, LlmKey? key) { return key == null ? model.Chats() : key!.Chats(); }
+
+  /// Whether a model can decide on this call: through the key's decider when it runs on one, else through its own.
+  public static bool DecidesOn(LlmModel model, LlmKey? key) { return key == null ? model.Decides() : key!.Decides(); }
+
+  /// Who a model is sent through on this call: the key's client when it runs on one — and then never the model's own.
+  public static ILlmClient ClientOn(LlmModel model, LlmKey? key) { return key == null ? model.Client! : key!.Client!; }
+
+  /// Who a decision is sent to on this call: the key's decider when it runs on one, else the model's own.
+  public static IDecisionModel DeciderOn(LlmModel model, LlmKey? key) { return key == null ? model.Decider! : key!.Decider!; }
+
+  public static LlmModel Named(string name) {
+    foreach (var m in App.Setting<LlmSetup>().Models) { if (m.NameOf() == name) { return m; } }
+    throw new LlmRouteDenied($"This app declares no model named '{name}'.");
+  }
+
+  /// The organisation's model list as this call reads it — `LlmSetup.AllowedModels`. A member of its own so a test can say
+  /// what an organisation set: `LlmModel.AllowedInForce.Stub(() => "claude-haiku-*");`. Answered to whoever may call a model.
+  [Authorize(UsesModels)]
+  public static string AllowedInForce() { return App.Setting<LlmSetup>().AllowedModels; }
+
+  /// The most an answer may run to, as the ceiling is asked for it and as the provider is sent it (`LlmRequest.MaxTokens`):
+  /// the call's own bound when it gives one above 0, else the model's `MaxOutputTokens` when above 0, else 4096. Never 0
+  /// or below, whatever the app declared.
+  public static int OutputBound(int asked, LlmModel model) {
+    if (asked > 0) { return asked; }
+    if (model.MaxOutputTokens > 0) { return model.MaxOutputTokens; }
+    return 4096;
+  }
+
+  /// Whether `providerModel` is on the list `allowed` — entries separated by commas or white space, each an exact id or
+  /// a prefix ending in `*`. An empty list allows every model. Compared exactly: a model id the list does not spell is
+  /// outside it. `osy validate` warns early with a C# twin (OrgPolicyControls.ModelIsOnTheList); the two are held together by
+  /// OrgPolicyControlsTests.ModelIsOnTheList_ReadsTheListAsTheLlmKitDoes, which pins this function's text: change both.
+  /// Public so code that keeps a list of its own reads it the same way: `IsOnTheList("claude-haiku-*", "claude-haiku-4-5")`.
+  public static bool IsOnTheList(string allowed, string providerModel) {
+    var entries = allowed.Replace(",", " ").Replace("\t", " ").Replace("\r", " ").Replace("\n", " ").Split(" ")
+      .Where(e => e != "").ToList();
+    if (entries.Count == 0) { return true; }
+    foreach (var entry in entries) {
+      if (entry.EndsWith("*")) {
+        if (providerModel.StartsWith(entry.Substring(0, entry.Length - 1))) { return true; }
+      } else if (entry == providerModel) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Whether the organisation's model list in force (`AllowedInForce`) has `model` on it, read as a call's
+  /// admission reads it (`LlmWalk.OrgPolicyAdmits`) — for code that checks a model before it starts work that will call it. Only
+  /// a read: it records, reserves and refuses nothing, and every call is still judged at its admission. Answered to
+  /// whoever may call a model.
+  [Authorize(UsesModels)]
+  public static bool AllowedByOrganization(LlmModel model) {
+    return IsOnTheList(AllowedInForce(), model.ProviderModel());
+  }
+
+  /// The call is refused: no candidate inside the organisation's model list served it.
+  public static void RefuseOutsideTheList(string models) {
+    OrgPolicy.Refuse("Osysharp.Llm.LlmSetup.AllowedModels", models);
+  }
+
+  /// What one model streams for `request`: its provider — through the key's client on a keyed call — or the script in a
+  /// test that scripts every model (`ScriptedModel.EveryModelIsScripted`).
+  internal static stream<LlmStreamEvent> KeyedStreamOf(LlmModel model, string name, LlmRequest request, LlmKey? key) {
+    if (ScriptedModel.EveryModelIsScripted()) {
+      foreach (var e in new ScriptedModel { Name = name }.Stream(request)) { yield return e; }
+    } else {
+      foreach (var e in ClientOn(model, key).Stream(request)) { yield return e; }
+    }
+  }
+
+  /// Obsolete since 2.11.0 — use `StreamOf(model, name, request, key)`. Kept so code written against 2.9 still compiles:
+  /// streamed on the key a call that names none runs on (`LlmKey.WhenNoneNamed`).
+  public static stream<LlmStreamEvent> StreamOf(LlmModel model, string name, LlmRequest request) {
+    foreach (var e in KeyedStreamOf(model, name, request, LlmKey.WhenNoneNamed())) { yield return e; }
+  }
+}

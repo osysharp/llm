@@ -1,0 +1,119 @@
+namespace Osysharp.Llm;
+
+/// ⭐ A MODEL FOR TESTS. Name it where a real provider would go, and answer for it from the test:
+///
+///     // the test app's setup
+///     app.Llm = new LlmSetup { Models = [ new LlmModel { Name = "Fast", Client = new ScriptedModel { Name = "Fast" }, Model = "scripted-fast" } ] };
+///
+///     // a test
+///     ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("A short summary."));
+///     Assert.Equal("A short summary.", Summarise(article));
+///
+/// Everything around the provider is real — the router, the budgets, the meter — so a test reads what a call cost
+/// from the meter rows, exactly as the app will. An answer's token counts are whatever the script says they were.
+public class ScriptedModel : ILlmClient, IDecisionModel {
+  /// The name `AnswerFor` is asked under — the model's own name, by convention.
+  public string Name = "";
+
+  internal LlmResponse Complete(LlmRequest request) { return AnswerFor(Name, request); }
+
+  /// The scripted answer as a provider streams it: a text block at a time, each tool call as its three events, each
+  /// block the provider makes for itself (`ServerToolUse`, `ServerToolResult`, `Thinking`) whole as a `ProviderBlock` —
+  /// then the closing event with its counts and, as a provider that makes such blocks does, the whole answer
+  /// (`MessageComplete.Content`), a copy of what the script said, in order.
+  internal stream<LlmStreamEvent> Stream(LlmRequest request) {
+    var answer = AnswerFor(Name, request);
+    foreach (var block in answer.Content) {
+      if (block.Kind == LlmBlockKind.Text) {
+        yield return new LlmStreamEvent { Kind = LlmStreamEventKind.TextDelta, Delta = block.Text ?? "" };
+      } else if (block.Kind == LlmBlockKind.ToolUse) {
+        yield return new LlmStreamEvent { Kind = LlmStreamEventKind.ToolUseStart, ToolUseId = block.ToolUseId, ToolName = block.ToolName };
+        yield return new LlmStreamEvent { Kind = LlmStreamEventKind.ToolInputDelta, ToolUseId = block.ToolUseId, InputDelta = block.InputJson ?? "{}" };
+        yield return new LlmStreamEvent { Kind = LlmStreamEventKind.ToolUseEnd, ToolUseId = block.ToolUseId };
+      } else if (block.Kind == LlmBlockKind.ServerToolUse || block.Kind == LlmBlockKind.ServerToolResult || block.Kind == LlmBlockKind.Thinking) {
+        yield return new LlmStreamEvent { Kind = LlmStreamEventKind.ProviderBlock, Block = block };
+      }
+    }
+    var ending = StreamEnding(Name);
+    if (ending == ScriptedEnding.Broken) {
+      throw new ExternalServiceException($"The scripted stream of '{Name}' broke part-way, as the test said.");
+    }
+    if (ending == ScriptedEnding.Unclosed) { yield break; }
+    yield return new LlmStreamEvent {
+      Kind = LlmStreamEventKind.MessageComplete, StopReason = answer.StopReason, InputTokens = answer.InputTokens,
+      OutputTokens = answer.OutputTokens, CacheCreationTokens = answer.CacheCreationTokens, CacheReadTokens = answer.CacheReadTokens,
+      CacheCreationHourTokens = answer.CacheCreationHourTokens, WebSearches = answer.WebSearches, WebFetches = answer.WebFetches,
+      Content = JsonSerializer.Deserialize<List<LlmContentBlock>>(JsonSerializer.Serialize(answer.Content)),
+    };
+  }
+
+  internal LlmDecision Decide(LlmDecisionRequest request) { return DecisionFor(Name, request); }
+
+  /// A script plays a provider that runs every one of its own tools, so a test of web search needs no real provider.
+  public List<LlmServerToolKind> ServerToolsOf(string model) { return [LlmServerToolKind.WebSearch, LlmServerToolKind.WebFetch]; }
+
+  /// Whether the script plays its provider sending a web tool held to a list of domains (`ILlmClient.SendsServerTools`):
+  /// yes, until a test's setup says — `new ScriptedModel { Name = "Gated", DomainLists = false }` plays a provider whose
+  /// tools take no list, so a request carrying one is never sent to it.
+  public bool DomainLists = true;
+  public bool SendsServerTools(string model, LlmRequest request) {
+    if (DomainLists) { return true; }
+    return !request.ServerTools.Any(t => t.AllowedDomains.Count > 0 || t.BlockedDomains.Count > 0);
+  }
+
+  /// The input window the script plays its provider declaring (`ILlmClient.InputWindowOf`). 0: it says none.
+  public int Window = 0;
+  public int InputWindowOf(string model) { return Window; }
+
+  /// The files the script plays its provider handing the model to read (`ILlmClient.FilesOf`): a picture and a PDF, until a
+  /// test's setup says fewer — `new ScriptedModel { Name = "Plain", Files = [] }` plays a model that reads none.
+  public List<LlmBlockKind> Files = [LlmBlockKind.Image, LlmBlockKind.Document];
+  public List<LlmBlockKind> FilesOf(string model) { return Files; }
+
+  /// The efforts the script plays its provider sending (`ILlmClient.EffortsOf`), lowest first, and whether it plays the
+  /// model thinking (`ILlmClient.Thinks`): none and no, until a test's setup says —
+  /// `new ScriptedModel { Name = "Deep", Efforts = [LlmEffort.Low, LlmEffort.High], Thinking = true }`.
+  public List<LlmEffort> Efforts = [];
+  public bool Thinking = false;
+  public List<LlmEffort> EffortsOf(string model) { return Efforts; }
+  public bool Thinks(string model) { return Thinking; }
+
+  /// How the script plays its provider caching (`ILlmClient.CachingOf`): saying nothing — so a prompt is reserved at the
+  /// dearest write a provider may bill, 2 times `Input` unless the price says less — until a test's setup says. A script
+  /// caches nothing, so a test that holds work to a tight limit says so:
+  /// `new ScriptedModel { Name = "Small", Caching = new LlmCaching { Kind = LlmCacheKind.Never } }` — its prompts are
+  /// reserved at `Input`, and the cache rates its price leaves unsaid are `Input`.
+  public LlmCaching Caching = new LlmCaching();
+  public LlmCaching CachingOf(string model) { return Caching; }
+
+  /// ⭐ WHETHER EVERY MODEL OF THE APP IS SERVED BY THE SCRIPT — false, until a test says so. An app whose `app.Llm` names
+  /// a real provider (`Client = new AnthropicClient { ApiKey = Secret.Anthropic }`) tests its model calls the way a test
+  /// app does, without a key and without the network:
+  ///
+  ///     ScriptedModel.EveryModelIsScripted.Stub(() => true);
+  ///     ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("A short summary."));
+  ///
+  /// Each model is then answered by `AnswerFor` (and `DecisionFor`) under its own `Name`, in place of its
+  /// `Client` (and `Decider`); everything around the provider stays real — the router, the budgets, the meter at the
+  /// app's own prices. Outside a test nothing can answer it but `false`: a stub is a test's alone.
+  public static bool EveryModelIsScripted() { return false; }
+
+  /// What the scripted model named `model` answers to `request`. A test says: `ScriptedModel.AnswerFor.Stub((model, request) =>
+  /// Scripted.Text("…"));` — and may throw an `ExternalServiceException` from it to play a provider that is down.
+  /// Unscripted, it fails the way a provider does, so a test that forgot to answer is told so.
+  public static LlmResponse AnswerFor(string model, LlmRequest request) {
+    throw new ExternalServiceException($"No answer is scripted for the model '{model}'. In the test, before the call: "
+      + "`ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text(\"…\"));`");
+  }
+
+  /// How the scripted model named `model`'s stream ends — `Closed`, until a test says otherwise, to play a stream that
+  /// breaks: `ScriptedModel.StreamEnding.Stub(model => ScriptedEnding.Broken);`.
+  public static ScriptedEnding StreamEnding(string model) { return ScriptedEnding.Closed; }
+
+  /// What the scripted decision model named `model` decides for `request`. A test says:
+  /// `ScriptedModel.DecisionFor.Stub((model, request) => Scripted.Decision("\"High\"", 0.93m));`.
+  public static LlmDecision DecisionFor(string model, LlmDecisionRequest request) {
+    throw new ExternalServiceException($"No decision is scripted for the model '{model}'. In the test, before the call: "
+      + "`ScriptedModel.DecisionFor.Stub((model, request) => Scripted.Decision(\"\\\"High\\\"\", 0.9m));`");
+  }
+}

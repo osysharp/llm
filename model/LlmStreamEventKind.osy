@@ -1,0 +1,30 @@
+namespace Osysharp.Llm;
+
+/// What one streamed event IS. The discriminator, for the same reason `LlmBlockKind` is one.
+public enum LlmStreamEventKind {
+  /// More text. Uses `Delta`.
+  TextDelta,
+  /// The model has begun asking for a tool. Uses `ToolUseId` and `ToolName`.
+  ToolUseStart,
+  /// More of that tool's arguments. Uses `ToolUseId` and `InputDelta`.
+  ToolInputDelta,
+  /// That tool's arguments are complete. Uses `ToolUseId`.
+  ToolUseEnd,
+  /// ⛔ THE LAST EVENT OF EVERY STREAM, and it carries the token counts. Uses `StopReason` and the four counts. A
+  /// stream that ends without one is a call that cannot be metered — so a provider sends it even when the stream
+  /// failed, with whatever counts it has.
+  ///
+  /// A provider that makes blocks of its own (`ProviderBlock`, `Citation`) also puts the whole answer in `Content`, in
+  /// order and exactly as it came — what the caller sends back as the next assistant message. Empty from a provider
+  /// that does not: the caller builds the message from the events, as before.
+  MessageComplete,
+  /// ⭐ A WHOLE BLOCK THE PROVIDER MADE FOR ITSELF, once it is complete: its own tool's call (`ServerToolUse`), what the
+  /// tool found (`ServerToolResult`), the model's thinking (`Thinking`, opaque). Uses `Block`. Sent back unchanged.
+  ProviderBlock,
+  /// A source the text being written cites. Uses `CitationJson`, the provider's own JSON of it.
+  Citation,
+  /// ⭐ MORE OF THE MODEL'S THINKING, as it is written: the summary's words, sent only when the request asked for its
+  /// thinking shown as `Summarized` (`LlmRequest.ThinkingShown`). Uses `Delta`. For reading only — what goes back is the
+  /// whole block, which still comes as a `ProviderBlock` once it is complete.
+  ThinkingDelta,
+}

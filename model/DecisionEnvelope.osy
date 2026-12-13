@@ -1,0 +1,7 @@
+namespace Osysharp.Llm;
+
+/// What a chat model is asked to answer when it stands in for a decision model: the value, and its own confidence.
+class DecisionEnvelope {
+  public Json value;
+  public decimal confidence = 0;
+}

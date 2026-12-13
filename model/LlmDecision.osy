@@ -1,0 +1,17 @@
+namespace Osysharp.Llm;
+
+/// What a decision model answered.
+public class LlmDecision {
+  /// The decided value, as a JSON document of the schema asked for.
+  public string ValueJson = "";
+  /// How sure the model is, 0 to 1.
+  public decimal Confidence = 0;
+  /// Whether `Confidence` is CALIBRATED — measured, so that "0.9" is right nine times in ten — or the model's own
+  /// estimate of itself. A purpose-built decision model reports the first; a chat model asked to rate itself the second.
+  public bool Calibrated = false;
+  /// The alternatives it weighed, most likely first, when the model reports them. Empty when it does not.
+  public List<LlmDecisionChoice> Alternatives = [];
+  /// The provider's own counts, as for `LlmResponse`.
+  public int InputTokens = 0;
+  public int OutputTokens = 0;
+}

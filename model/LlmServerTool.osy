@@ -1,0 +1,226 @@
+namespace Osysharp.Llm;
+
+/// ⭐ ONE OF THE PROVIDER'S OWN TOOLS, offered to the model for this request. The provider runs it, not the app: the
+/// model searches or reads the web and answers in the same turn.
+///
+///     request.ServerTools.Add(new LlmServerTool { Kind = LlmServerToolKind.WebSearch, MaxUses = 3,
+///                                                 AllowedDomains = ["docs.example.com"] });
+///
+/// ⛔ IT IS OUTBOUND ACCESS DONE FOR THE APP, so the organization's policy governs it: an organization can forbid it
+/// (`LlmSetup.ProviderWebTools`), and the domains it may reach are held to the organization's list
+/// (`LlmSetup.ProviderWebDomains`) — the app can narrow that list, never widen it.
+///
+/// ⛔ EVERY USE IS PRICED AND HELD. `MaxUses` is always sent, and room for that many uses at the price book's price is
+/// reserved against the call's budgets before anything is sent; the meter records the uses the provider reports.
+///
+/// ⛔ A PAGE READ IS BOUNDED BY WHAT IS HELD FOR IT. A web fetch is always sent with `MaxContentTokens` (5000 unless
+/// said), and each use is reserved at exactly that many prompt tokens — the provider cuts a longer page there. A web
+/// search's results cannot be bounded (no provider takes a bound): each use is reserved at 2000 tokens, and the call is
+/// settled at the provider's own count.
+public class LlmServerTool {
+  public LlmServerToolKind Kind = LlmServerToolKind.WebSearch;
+  /// The most times the model may use it in this request. At least 1.
+  public int MaxUses = 5;
+  /// `WebFetch`: the most tokens of one page the model reads — sent to the provider, and what each use is reserved at.
+  /// 0: 5000. Raise it for an app that wants long pages whole; it is held for every use. Not with `WebSearch`.
+  public int MaxContentTokens = 0;
+  /// Only these domains (`example.com` covers its subdomains). Empty: any the organization allows. Not with
+  /// `BlockedDomains`.
+  public List<string> AllowedDomains = [];
+  /// Never these domains. Not with `AllowedDomains`.
+  public List<string> BlockedDomains = [];
+
+  /// ⛔ THE KIT'S OWN MOST, which no app setting or client field raises: how many times a provider may continue a turn it
+  /// paused (`pause_turn`). Each continuation is another round — the whole prompt sent again with what was said so far,
+  /// and a new output bound — so the reservation is made for every round allowed (`LlmWalk.ReservedInputTokens`), and a provider
+  /// stops before a round that would pass what is held (`LlmRequest.TokensReserved`).
+  internal static int MostProviderContinuations() { return 2; }
+
+  /// What one use of the provider's own tool is reserved as in prompt tokens, unless the tool says otherwise
+  /// (`UseTokensOf`): a search's results, a page read. The provider's own count is what the call is charged.
+  internal static int ProviderToolUseTokens(LlmServerToolKind kind) { return kind == LlmServerToolKind.WebSearch ? 2000 : 5000; }
+
+  /// ⭐ WHAT ONE USE OF `tool` IS RESERVED AT, in prompt tokens. A web fetch: its bound (`MaxContentTokens`, 5000 unless
+  /// said), which is also what the provider is sent — so a page read never costs more than was held for it. A web search:
+  /// 2000, an allowance and not a bound, since no provider takes one — the results of a search are the provider's (a
+  /// handful of results, each cut short by it), and the call is settled at its own count. A search that runs past the
+  /// allowance is counted in full against the budgets and the month, which then refuse the next call that has no room:
+  /// over is over, as for every settled call.
+  internal static int UseTokensOf(LlmServerTool tool) {
+    if (tool.Kind == LlmServerToolKind.WebFetch && tool.MaxContentTokens > 0) { return tool.MaxContentTokens; }
+    return ProviderToolUseTokens(tool.Kind);
+  }
+
+  // ── the provider's own web tools (`LlmRequest.ServerTools`): `LlmSetup.ProviderWebTools`, `LlmSetup.ProviderWebDomains` ──
+
+  /// Whether a model may use its provider's own web tools — `LlmSetup.ProviderWebTools`, as this call reads it. A member of its
+  /// own so a test can say what an organisation set: `LlmServerTool.WebToolsInForce.Stub(() => false);`. Answered to whoever may call a
+  /// model.
+  [Authorize(UsesModels)]
+  public static bool WebToolsInForce() { return App.Setting<LlmSetup>().ProviderWebTools; }
+
+  /// The domains a provider's web tools may reach — `LlmSetup.ProviderWebDomains`, as this call reads it. A member of its own so
+  /// a test can say what an organisation set: `LlmServerTool.WebDomainsInForce.Stub(() => "example.com");`. Answered to whoever may call
+  /// a model.
+  [Authorize(UsesModels)]
+  public static string WebDomainsInForce() { return App.Setting<LlmSetup>().ProviderWebDomains; }
+
+  /// The entries of a domain list: separated by commas or white space, each trimmed and lower-cased, a leading scheme
+  /// (`https://`) and a trailing `/` taken off. An entry that is not a domain (`DomainIsWellFormed`) is left out.
+  public static List<string> DomainEntries(string list) {
+    List<string> entries = [];
+    foreach (var raw in list.Replace(",", " ").Replace("\t", " ").Replace("\r", " ").Replace("\n", " ").Split(" ")) {
+      var entry = DomainLine(raw);
+      if (entry != "" && DomainIsWellFormed(entry) && !entries.Contains(entry)) { entries.Add(entry); }
+    }
+    return entries;
+  }
+
+  /// Whether an entry is a domain — dot-separated labels of letters, digits and inner hyphens — optionally followed by a
+  /// path. Nothing else: an entry such as `evil.example?.allowed.example` would read as under `allowed.example` by its
+  /// end while a provider reads it as another host.
+  public static bool DomainIsWellFormed(string entry) {
+    return Regex.IsMatch(entry,
+      "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+(/[a-z0-9._~%-]+)*$");
+  }
+
+  /// The app's own list for one web tool, each entry as `DomainLine` reads it — refused when one is not a domain.
+  public static List<string> AppDomains(List<string> list) {
+    List<string> entries = [];
+    foreach (var raw in list) {
+      var entry = DomainLine(raw);
+      if (entry == "") { continue; }
+      if (!DomainIsWellFormed(entry)) {
+        throw new ArgumentException($"`{raw}` is not a domain: name a web tool's domains as `example.com` or "
+          + "`example.com/path`. Nothing was sent.");
+      }
+      if (!entries.Contains(entry)) { entries.Add(entry); }
+    }
+    return entries;
+  }
+
+  public static string DomainLine(string raw) {
+    var entry = raw.Trim().ToLower();
+    if (entry.StartsWith("https://")) { entry = entry.Substring(8); }
+    else if (entry.StartsWith("http://")) { entry = entry.Substring(7); }
+    while (entry.EndsWith("/")) { entry = entry.Substring(0, entry.Length - 1); }
+    return entry;
+  }
+
+  /// The domain of an entry — the part before its path.
+  public static string HostOf(string entry) { var slash = entry.IndexOf("/"); return slash < 0 ? entry : entry.Substring(0, slash); }
+
+  /// Whether everything `inner` reaches is inside what `outer` reaches: the same domain or one under it, and, when `outer`
+  /// names a path, the same domain under that path.
+  public static bool DomainWithin(string inner, string outer) {
+    var hostIn = HostOf(inner);
+    var hostOut = HostOf(outer);
+    if (hostIn != hostOut && !hostIn.EndsWith("." + hostOut)) { return false; }
+    if (outer.Length == hostOut.Length) { return true; }
+    return hostIn == hostOut && (inner == outer || inner.StartsWith(outer + "/"));
+  }
+
+  /// The domains one web tool may reach under the organisation's list `allowed` (its entries; never empty here): the app's
+  /// own `AllowedDomains` where each is inside an entry, the entry where it is inside one of the app's — what both allow —
+  /// or the whole list when the app names none; then every one the app blocks taken out. Empty: nothing both allow.
+  public static List<string> DomainsBothAllow(LlmServerTool tool, List<string> allowed) {
+    List<string> kept = [];
+    var own = AppDomains(tool.AllowedDomains);
+    if (own.Count == 0) {
+      foreach (var a in allowed) { kept.Add(a); }
+    } else {
+      foreach (var mine in own) {
+        foreach (var a in allowed) {
+          if (DomainWithin(mine, a) && !kept.Contains(mine)) { kept.Add(mine); }
+          else if (DomainWithin(a, mine) && !kept.Contains(a)) { kept.Add(a); }
+        }
+      }
+    }
+    var blocked = AppDomains(tool.BlockedDomains);
+    foreach (var b in blocked) {
+      foreach (var k in kept) {
+        // A blocked domain inside one that stays cannot be said beside it: a provider takes an allow list or a block list.
+        if (!DomainWithin(k, b) && DomainWithin(b, k)) {
+          throw new ArgumentException($"`{b}` is blocked inside `{k}`, which your organization's list allows: a web tool is sent "
+            + "one list of domains, so name the domains to reach in `AllowedDomains` instead of blocking one. Nothing was sent.");
+        }
+      }
+    }
+    return kept.Where(k => !blocked.Any(b => DomainWithin(k, b))).ToList();
+  }
+
+  /// The type of the result a provider writes for a call to its tool `tool` (`web_search` → `web_search_tool_result`); ""
+  /// for a call that names no tool, which no result answers.
+  public static string ResultOf(string tool) { return tool == "" ? "" : tool + "_tool_result"; }
+
+  /// ⛔ A WAITING PROVIDER CALL IS ANSWERED ONLY BY GOING ON WITH THE MODEL'S TURN. Every one must be in the model's last
+  /// message, and after that message the request may hold nothing, or one `user` message of tool results alone
+  /// (`ToolResult`) — the app's answers to the tools the model asked for beside it. Anything else (a text after the results,
+  /// a new question) would end the turn with the call never run, which a provider refuses. Refused before anything is
+  /// routed, reserved or sent.
+  public static void RequireWaitingCallsGoOn(LlmRequest request, int waiting) {
+    var last = LlmMessage.LastFromModel(request.Messages);
+    // A call in the model's last message has its result there or nowhere: nothing after it is the model's.
+    var holds = last >= 0 && LlmContentBlock.ProviderCallsWaiting([request.Messages[last]]).Count == waiting;
+    var after = request.Messages.Count - 1 - last;
+    var goesOn = after == 0;
+    if (after == 1) {
+      var answers = request.Messages[last + 1];
+      goesOn = answers.Role == "user" && answers.Content.Count > 0;
+      foreach (var b in answers.Content) { if (b.Kind != LlmBlockKind.ToolResult) { goesOn = false; } }
+    }
+    if (!holds || !goesOn) {
+      throw new ArgumentException("The conversation holds a call to the provider's own tool that has not run (a `ServerToolUse` "
+        + "with no result), and the request does not go on with the model's turn: send the model's last answer as it came, "
+        + "followed by nothing, or by one user message of the results of the app's own tools alone. Ask anything more once "
+        + "the model has answered. Nothing was sent.");
+    }
+  }
+
+  /// The provider tool a waiting call (`ToolName`, the provider's own name for it) is a use of: `web_search` and `web_fetch`.
+  /// Null for the code a web tool filters its results with (`code_execution` and its `bash_`/`text_editor_` forms), which
+  /// the provider runs under whichever web tool is offered. "?" for any other name: a tool the floor cannot judge.
+  public static string ToolOfAWaitingCall(string name) {
+    if (name == "web_search") { return LlmServerToolKind.WebSearch.ToString(); }
+    if (name == "web_fetch") { return LlmServerToolKind.WebFetch.ToString(); }
+    if (name == "code_execution" || name == "bash_code_execution" || name == "text_editor_code_execution") { return ""; }
+    return "?";
+  }
+
+  /// ⛔ A WAITING CALL GOES ON ONLY WITH ITS OWN TOOL OFFERED. The provider runs it when the request reaches it, under the
+  /// tool the request declares for it — so a web fetch waiting on a request that offers web search alone would be a fetch
+  /// the request never offered, outside every domain the floor wrote. Each waiting call's tool (`ToolOfAWaitingCall`) must
+  /// be one the request offers; a call the floor cannot name is refused. Before anything is routed, reserved or sent. The
+  /// provider's kit sends the call by the name read here (Anthropic refuses one whose block says another).
+  public static void RequireWaitingCallsOffered(LlmRequest request) {
+    foreach (var call in LlmContentBlock.ProviderCallsWaiting(request.Messages)) {
+      var name = call.ToolName ?? "";
+      var tool = ToolOfAWaitingCall(name);
+      if (tool == "?") {
+        throw new ArgumentException($"The conversation holds a call to the provider's tool `{name}` that has not run, and that is "
+          + "not a tool a request can offer (`LlmServerToolKind`: WebSearch, WebFetch). Nothing was sent.");
+      }
+      if (tool != "" && !request.ServerTools.Any(t => t.Kind.ToString() == tool)) {
+        throw new ArgumentException($"The conversation holds a {tool} call the model began that has not run, and the request "
+          + $"does not offer {tool}: offer it again (`ServerTools`), as the request the answer came from did. Nothing was sent.");
+      }
+    }
+  }
+
+  /// ⭐ WHETHER THESE PROVIDER TOOLS MAY BE OFFERED AT ALL — asked before work that would offer them on every call starts
+  /// (an agent's or a skill's `ModelNeeds.ServerTools`), so it is refused before anything is written or sent rather than
+  /// on its first call. The same floor every call that offers them meets (`LlmRequest.RequireProviderWebToolsAllowed`), judged on a
+  /// copy: refused `PolicyRefused` when the organization has switched them off, or when its domain list leaves a tool no
+  /// domain; `ArgumentException` for a tool a provider could not be sent. Nothing is sent, and `tools` is not changed.
+  /// Each call that offers them is still judged as it leaves.
+  [Authorize(UsesModels)]
+  public static void RequireAllowed(List<LlmServerTool> tools) {
+    if (tools.Count == 0) { return; }
+    var probe = new LlmRequest();
+    foreach (var tool in tools) {
+      probe.ServerTools.Add(new LlmServerTool { Kind = tool.Kind, MaxUses = tool.MaxUses, MaxContentTokens = tool.MaxContentTokens,
+        AllowedDomains = tool.AllowedDomains.ToList(), BlockedDomains = tool.BlockedDomains.ToList() });
+    }
+    LlmRequest.RequireProviderWebToolsAllowed(probe);
+  }
+}

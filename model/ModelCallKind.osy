@@ -1,0 +1,14 @@
+namespace Osysharp.Llm;
+
+// The meter — one row for every attempt to call a model: which model, why that one, what it used, what it cost —
+// and the price book the cost is worked out from.
+
+/// How a call reached the model.
+public enum ModelCallKind {
+  Complete,
+  Stream,
+  Decide,
+  /// Made somewhere else — a host's session, another system on its own key — and recorded here, as it was measured
+  /// there (`OutsideModelCall.Record`). Nothing of this app routed, held or sent it.
+  Outside,
+}

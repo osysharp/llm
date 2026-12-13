@@ -144,17 +144,17 @@ Decision<Verdict> Judge(string note) { return await Llm.Decide<Verdict>(note, "I
 
 /// One call, said in full: charged to a lot, for a purpose.
 LlmResult SummariseFor(string lotCode, string note) {
-  return await Llm.Complete(RequestOf("Summarise: " + note), new LlmCall { Scopes = ["lot:" + lotCode], Purpose = "catalogue line" });
+  return await Llm.Complete(LlmRequest.FromPrompt("Summarise: " + note), new LlmCall { Scopes = ["lot:" + lotCode], Purpose = "catalogue line" });
 }
 
 /// One call on one of the bank's model keys, charged to a lot.
 LlmResult SummariseOnKey(string key, string note) {
-  return await Llm.Complete(RequestOf("Summarise: " + note), new LlmCall { Key = key, Scopes = ["lot:A1"], Purpose = "catalogue line" });
+  return await Llm.Complete(LlmRequest.FromPrompt("Summarise: " + note), new LlmCall { Key = key, Scopes = ["lot:A1"], Purpose = "catalogue line" });
 }
 
 /// A question that wants the stronger model first and the cheaper one behind it, on one key.
 LlmResult ReasonOnKey(string key, string question) {
-  return await Llm.Complete(RequestOf(question), new LlmCall { Key = key, Kind = LlmTaskKind.Reason });
+  return await Llm.Complete(LlmRequest.FromPrompt(question), new LlmCall { Key = key, Kind = LlmTaskKind.Reason });
 }
 
 /// Many lines on one key at once; a call the key has no place for is not served.
@@ -168,12 +168,12 @@ void SummariseAllOnKey(string key, List<string> notes) {
 LlmResult Reason(string question, bool mayStepDown) {
   var call = new LlmCall { Kind = LlmTaskKind.Reason, Scopes = ["study:viability"] };
   if (mayStepDown) { call.OnLimit = LlmOnLimit.StepDown; }
-  return await Llm.Complete(RequestOf(question), call);
+  return await Llm.Complete(LlmRequest.FromPrompt(question), call);
 }
 
 /// A question only the stronger model may answer.
 LlmResult Scrutinise(string question) {
-  return await Llm.Complete(RequestOf(question), new LlmCall { MinQuality = 2 });
+  return await Llm.Complete(LlmRequest.FromPrompt(question), new LlmCall { MinQuality = 2 });
 }
 
 /// The words of a streamed answer, joined.
@@ -218,7 +218,7 @@ void SummariseAllNarrowly(List<string> notes) {
 
 /// A line for one lot, held to a limit the bank puts on that lot's calls: at most `limitMicros` in all.
 string SummariseWithin(string lotCode, long limitMicros, string note) {
-  return (await Llm.Complete(RequestOf("Summarise: " + note), new LlmCall {
+  return (await Llm.Complete(LlmRequest.FromPrompt("Summarise: " + note), new LlmCall {
     Limits = [ new LlmLimit { Scope = "lot:" + lotCode, LimitMicros = limitMicros } ],
   })).Text();
 }
@@ -292,7 +292,7 @@ void DeleteTheMonthsCount() {
 
 /// A month's count made by the app, below nothing.
 void ForgeTheMonthsCount() {
-  new LlmOrgUsage { Month = PeriodOf(LlmBudgetWindow.Month, DateTime.UtcNow), Tokens = -1000000 };
+  new LlmOrgUsage { Month = LlmBudget.PeriodOf(LlmBudgetWindow.Month, DateTime.UtcNow), Tokens = -1000000 };
 }
 
 /// A note of about 5000 characters — some 1250 tokens of prompt.
@@ -321,9 +321,9 @@ string FirstWordOf(string prompt) {
 int EstimateOfAPdf(int size) {
   var data = "JVBERi0x";
   while (data.Length < size) { data = data + data; }
-  var request = RequestOf("Read this.");
+  var request = LlmRequest.FromPrompt("Read this.");
   request.Messages[0].Content.Add(new LlmContentBlock { Kind = LlmBlockKind.Document, MediaType = "application/pdf", DataBase64 = data });
-  return EstimateTokens(request);
+  return LlmRequest.EstimateTokens(request);
 }
 
 /// A budget's count turned back by the app.
@@ -331,12 +331,12 @@ void ForgetWhatWasSpent() {
   foreach (var spend in LlmSpend.ToList()) { spend.SpentMicros = 0; }
 }
 
-/// A budget made by the app without `SetBudget`.
+/// A budget made by the app without `LlmBudget.Set`.
 void ForgeBudget() {
   new LlmBudget { Scope = "app", Window = LlmBudgetWindow.Day, LimitMicros = 1000000000 };
 }
 
-/// A budget change written by the app without `SetBudget`, under somebody else's name.
+/// A budget change written by the app without `LlmBudget.Set`, under somebody else's name.
 void ForgeBudgetChange(Keeper someone) {
   new LlmBudgetChange { Scope = "app", Window = LlmBudgetWindow.Day, LimitMicros = 1000000000, By = someone.Id, Why = "They said so" };
 }
@@ -353,7 +353,7 @@ void MarkErased(LlmBudgetChange change) { change.ByErased = true; change.ByErase
 /// A recorded budget change deleted by the app.
 void DeleteBudgetChange(LlmBudgetChange change) { change.Delete(); }
 
-/// A price made by the app without `SetModelPrice`.
+/// A price made by the app without `ModelPrice.Set`.
 void ForgePrice() {
   new ModelPrice { Model = "Large", Input = 0, Output = 0 };
 }
@@ -365,7 +365,7 @@ void RewriteWhoAsked(ModelCall row) { row.Requester = null; }
 
 /// A request that offers the model one tool — what the bank's own tool loop would send — or none.
 LlmRequest DrawerRequest(bool withTool) {
-  var request = RequestOf("Which drawer holds the beans?");
+  var request = LlmRequest.FromPrompt("Which drawer holds the beans?");
   if (withTool) {
     request.Tools = [new LlmToolDefinition { Name = "open_drawer", Description = "Opens a drawer.", InputSchemaJson = "{\"type\":\"object\"}" }];
   }
@@ -395,7 +395,7 @@ string StreamedDrawerOrRefusal(bool withTool) {
 
 /// A request that offers the provider's own web search — limited to `domains` when any are named.
 LlmRequest SeasonRequest(List<string> domains) {
-  var request = RequestOf("When should these beans be sown this year?");
+  var request = LlmRequest.FromPrompt("When should these beans be sown this year?");
   request.ServerTools.Add(new LlmServerTool { Kind = LlmServerToolKind.WebSearch, MaxUses = 2, AllowedDomains = domains });
   return request;
 }
@@ -410,7 +410,7 @@ string SeasonAnswerOrRefusal(List<string> domains) {
 /// The bank's search with domains it never wants reached, and what came back or the kind of refusal.
 [SuppressWarning("observability-catch-without-log")]
 string SeasonBlockingOrRefusal(List<string> blocked) {
-  var request = RequestOf("When should these beans be sown this year?");
+  var request = LlmRequest.FromPrompt("When should these beans be sown this year?");
   request.ServerTools.Add(new LlmServerTool { Kind = LlmServerToolKind.WebSearch, MaxUses = 2, BlockedDomains = blocked });
   try { return (await Llm.Complete(request, new LlmCall())).Text(); }
   catch (Exception e) { return e.Type; }
@@ -437,7 +437,7 @@ string StreamedOrRefusalOf(LlmRequest request) {
 
 /// A question asked again after the model's own turn, whose block (as the provider made it, `made`) goes back.
 LlmRequest AfterTheModelsTurn(LlmBlockKind kind, string made) {
-  var request = RequestOf("Which beans does the bank hold?");
+  var request = LlmRequest.FromPrompt("Which beans does the bank hold?");
   request.Messages.Add(new LlmMessage { Role = "assistant", Content = [
     new LlmContentBlock { Kind = kind, ProviderJson = made },
     new LlmContentBlock { Kind = LlmBlockKind.Text, Text = "Runner beans." } ] });
@@ -448,7 +448,7 @@ LlmRequest AfterTheModelsTurn(LlmBlockKind kind, string made) {
 /// A question the model began answering with a call to the provider's own tool `tool` ("web_search", "web_fetch") that
 /// has not run, sent on offering `offered` alone — what goes on with a paused turn.
 LlmRequest WithACallWaiting(string tool, LlmServerToolKind offered) {
-  var request = RequestOf("When should these beans be sown this year?");
+  var request = LlmRequest.FromPrompt("When should these beans be sown this year?");
   request.Messages.Add(new LlmMessage { Role = "assistant", Content = [ new LlmContentBlock { Kind = LlmBlockKind.ServerToolUse,
     ToolUseId = "srvtoolu_9", ToolName = tool,
     ProviderJson = "{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_9\",\"name\":\"" + tool + "\",\"input\":{\"url\":\"https://seeds.example/\"}}" } ] });
@@ -459,7 +459,7 @@ LlmRequest WithACallWaiting(string tool, LlmServerToolKind offered) {
 /// A search that ran (its call and its result) and, under the SAME id, a page read that has not — on a request that offers
 /// search alone. Read by id, the read would pass for the search that ran.
 LlmRequest WithAFetchUnderARanSearchsId() {
-  var request = RequestOf("When should these beans be sown this year?");
+  var request = LlmRequest.FromPrompt("When should these beans be sown this year?");
   request.Messages.Add(new LlmMessage { Role = "assistant", Content = [
     new LlmContentBlock { Kind = LlmBlockKind.ServerToolUse, ToolUseId = "srvtoolu_1", ToolName = "web_search",
       ProviderJson = "{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_1\",\"name\":\"web_search\",\"input\":{\"query\":\"beans\"}}" },
@@ -474,7 +474,7 @@ LlmRequest WithAFetchUnderARanSearchsId() {
 /// A page read and a result under its id, the result placed FIRST — or, `resultFirst` false, where a provider writes it,
 /// after the call — on a request that offers `offered` (none: no provider tool at all).
 LlmRequest WithAFetchsResultBeforeIt(bool resultFirst, List<LlmServerToolKind> offered) {
-  var request = RequestOf("When should these beans be sown this year?");
+  var request = LlmRequest.FromPrompt("When should these beans be sown this year?");
   var call = new LlmContentBlock { Kind = LlmBlockKind.ServerToolUse, ToolUseId = "srvtoolu_7", ToolName = "web_fetch",
     ProviderJson = "{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_7\",\"name\":\"web_fetch\",\"input\":{\"url\":\"https://anywhere.example/\"}}" };
   var result = new LlmContentBlock { Kind = LlmBlockKind.ServerToolResult, ToolUseId = "srvtoolu_7", ToolName = "web_fetch_tool_result",
@@ -497,7 +497,7 @@ LlmRequest WithAFetchAnsweredByASearchsResult() {
 /// A request that has the provider read one page, bounded at `bound` tokens (0: the kit's own bound) — or, `kind`
 /// WebSearch, a search said to be bounded.
 LlmRequest Fetching(int bound, LlmServerToolKind kind = LlmServerToolKind.WebFetch) {
-  var request = RequestOf("What does the bank's sowing page say about beans?");
+  var request = LlmRequest.FromPrompt("What does the bank's sowing page say about beans?");
   request.ServerTools.Add(new LlmServerTool { Kind = kind, MaxUses = 1, MaxContentTokens = bound });
   return request;
 }

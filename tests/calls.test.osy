@@ -8,7 +8,7 @@ using SeedBank;
 [Test(Bank)]
 [runas(Ines)]
 void a_call_is_served_by_the_routers_first_model_and_metered_at_its_price() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("Early beans, saved in 2024.", 1000, 200));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("Early beans, saved in 2024.", 1000, 200));
   Assert.Equal("Early beans, saved in 2024.", Summarise("Early dwarf beans, saved from the 2024 crop, dry stored."));
 
   var row = ModelCall.Single();
@@ -27,7 +27,7 @@ void a_call_is_served_by_the_routers_first_model_and_metered_at_its_price() {
 [Test(Bank)]
 [runas(Ines)]
 void two_calls_started_together_are_both_in_flight_and_each_is_metered() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("About " + Scripted.Asked(request), 1000, 200));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("About " + Scripted.Asked(request), 1000, 200));
   var beans = Llm.Complete("beans");                 // started — not waited for here
   var oats  = Llm.Complete("oats");                  // started too
   Assert.Equal("About beans", await beans);
@@ -39,7 +39,7 @@ void two_calls_started_together_are_both_in_flight_and_each_is_metered() {
 [Test(Bank)]
 [runas(Ines)]
 void a_call_that_is_started_and_refused_fails_where_it_is_awaited() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("Never said."));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("Never said."));
   var refused = Llm.Complete("beans", "Enormous");    // a model the app does not have
   Assert.Throws<LlmRouteDenied>(() => await refused);
 }
@@ -47,14 +47,14 @@ void a_call_that_is_started_and_refused_fails_where_it_is_awaited() {
 [Test(Bank)]
 [runas(Ines)]
 void the_provider_is_sent_its_own_id_for_the_model_never_the_apps_name() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text(model + " was sent " + request.Model));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text(model + " was sent " + request.Model));
   Assert.Equal("Small was sent scripted-small", Summarise("beans"));
 }
 
 [Test(Bank)]
 [runas(Ines)]
 void a_call_said_in_full_records_what_it_is_for_and_what_it_is_charged_to() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("Beans.", 400, 100));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("Beans.", 400, 100));
   var result = SummariseFor("A1", "Early dwarf beans.");
   Assert.Equal("Beans.", result.Text());
   Assert.Equal("Small", result.Model);
@@ -68,14 +68,14 @@ void a_call_said_in_full_records_what_it_is_for_and_what_it_is_charged_to() {
   Assert.Contains("model:Small", row.Scopes);
   Assert.Contains("requester:" + Ines.Id.ToString(), row.Scopes);
   // What the lot's calls cost in all, read from the meter: $0.0009.
-  Assert.Equal(0.0009m, SpentOn("lot:A1"));
-  Assert.Equal(0m, SpentOn("lot:B2"));
+  Assert.Equal(0.0009m, ModelCall.SpentOn("lot:A1"));
+  Assert.Equal(0m, ModelCall.SpentOn("lot:B2"));
 }
 
 [Test(Bank)]
 [runas(Ines)]
 void the_facts_the_router_decided_from_are_kept_with_the_call() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("Yes."));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("Yes."));
   Scrutinise("Is a ten-year-old bean still viable?");
   var row = ModelCall.Single();
   Assert.Equal("Large", row.Model);
@@ -90,7 +90,7 @@ void the_facts_the_router_decided_from_are_kept_with_the_call() {
 [Test(Bank)]
 [runas(Ines)]
 void a_fallback_walks_the_routers_order_and_meters_each_attempt() {
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     if (model == "Small") { throw new ExternalServiceException("scripted-small answered 529: overloaded"); }
     return Scripted.Text("Beans, from the large model.", 1000, 200);
   });
@@ -119,7 +119,7 @@ void a_fallback_walks_the_routers_order_and_meters_each_attempt() {
 [runas(Ines)]
 void the_walk_never_leaves_the_routers_list() {
   // Only the large model is admitted for this call. It is down — and the small one, which is up, is never asked.
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     new Heard { What = "asked", About = model };
     if (model == "Large") { throw new ExternalServiceException("scripted-large is down"); }
     return Scripted.Text("An answer nobody should get.");
@@ -134,7 +134,7 @@ void the_walk_never_leaves_the_routers_list() {
 [Test(Bank)]
 [runas(Ines)]
 void when_every_candidate_fails_the_call_fails_as_the_last_one_did_and_each_is_on_the_meter() {
-  ScriptedAnswer.Stub((model, request) => { throw new ExternalServiceException(model + " is down"); });
+  ScriptedModel.AnswerFor.Stub((model, request) => { throw new ExternalServiceException(model + " is down"); });
   var fault = Assert.Throws<ExternalServiceException>(() => Summarise("beans"));
   Assert.Equal("Large is down", fault.Message);
   Assert.Equal(2, ModelCall.Count(c => c.Outcome == ModelCallOutcome.Failed));
@@ -143,7 +143,7 @@ void when_every_candidate_fails_the_call_fails_as_the_last_one_did_and_each_is_o
 [Test(Bank)]
 [runas(Ines)]
 void a_call_site_may_choose_among_the_models_the_policy_admits_and_never_add_one() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("from " + model));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("from " + model));
   // Admitted for a plain call: served by the one asked for.
   Assert.Equal("from Large", SummariseWith("Large", "beans"));
   // The sorter decides and does not chat; the policy does not send a plain call there.
@@ -158,7 +158,7 @@ void a_call_site_may_choose_among_the_models_the_policy_admits_and_never_add_one
 [Test(Bank)]
 [runas(Ines)]
 void a_router_that_names_a_model_the_app_does_not_declare_cannot_add_it() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("from " + model));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("from " + model));
   // The bank's router answers ["Ghost", "Small"] for this request; the app declares no Ghost.
   Assert.Equal("from Small", SummariseWith("Ghost", "beans"));
   var row = ModelCall.Single();
@@ -171,7 +171,7 @@ void a_router_that_names_a_model_the_app_does_not_declare_cannot_add_it() {
 [Test(Bank)]
 [runas(Ines)]
 void a_call_is_on_the_meter_though_the_work_it_was_made_for_failed() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("Early beans.", 1000, 200));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("Early beans.", 1000, 200));
   var lot = SeedLot.Single(l => l.Code == "A1");
   Assert.Throws<ValidationException>(() => CatalogueThenFail(lot));
   UnitOfWork.Discard();
@@ -186,7 +186,7 @@ void a_call_is_on_the_meter_though_the_work_it_was_made_for_failed() {
 [Test(Bank)]
 [runas(Ines)]
 void a_call_in_the_middle_of_other_work_commits_none_of_that_work() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("Early beans."));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("Early beans."));
   var lot = SeedLot.Single(l => l.Code == "A1");
   Catalogue(lot);
   // The caller changes its mind: its own pending change goes, the meter row stays.
@@ -198,7 +198,7 @@ void a_call_in_the_middle_of_other_work_commits_none_of_that_work() {
 [Test(Bank)]
 [runas(Ines)]
 void many_calls_started_at_once_are_each_served_and_each_metered() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("A line.", 100, 10));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("A line.", 100, 10));
   SummariseAll(["beans", "peas", "oats", "rye", "flax", "kale"]);
   Assert.Equal(6, ModelCall.Count(c => c.Outcome == ModelCallOutcome.Served));
   Assert.Equal(6, ModelCall.ToList().Select(c => c.Call).Distinct().Count());
@@ -209,10 +209,10 @@ void many_calls_started_at_once_are_each_served_and_each_metered() {
 [Test(Bank)]
 [runas(Ines)]
 void with_ai_switched_off_a_call_is_refused_before_anything_is_sent() {
-  ScriptedAnswer.Stub((model, request) => { new Heard { What = "asked", About = model }; return Scripted.Text("Beans."); });
+  ScriptedModel.AnswerFor.Stub((model, request) => { new Heard { What = "asked", About = model }; return Scripted.Text("Beans."); });
   Assert.Equal("Beans.", Summarise("beans"));
 
-  GenerationIsOn.Stub(() => false);
+  Llm.GenerationIsOn.Stub(() => false);
   var refused = Assert.Throws<LlmSwitchedOff>(() => Summarise("peas"));
   Assert.Contains("switched off for this application by its operator", refused.Message);
   Assert.Throws<LlmSwitchedOff>(() => FactsOfNote("peas"));
@@ -222,7 +222,7 @@ void with_ai_switched_off_a_call_is_refused_before_anything_is_sent() {
   Assert.Equal(1, Heard.Count(h => h.What == "asked"));
   Assert.Equal(1, ModelCall.Count());
 
-  GenerationIsOn.Stub(() => true);
+  Llm.GenerationIsOn.Stub(() => true);
   Assert.Equal("Beans.", Summarise("oats"));
 }
 
@@ -230,7 +230,7 @@ void with_ai_switched_off_a_call_is_refused_before_anything_is_sent() {
 
 [Test(Bank)]
 void a_call_is_recorded_for_who_it_ran_for_and_read_only_by_who_the_app_says() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("Beans."));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("Beans."));
   runas (Omar) { Summarise("beans"); }
   // Omar may call a model and may not read the meter.
   runas (Omar) { Assert.Equal(0, ModelCall.Count()); }
@@ -242,14 +242,14 @@ void a_call_is_recorded_for_who_it_ran_for_and_read_only_by_who_the_app_says() {
 
 [Test(Bank)]
 void who_may_call_a_model_at_all_is_the_apps_answer() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("Beans."));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("Beans."));
   runas (Rut) { Assert.Throws<NotAuthorized>(() => Summarise("beans")); }
   runas (Ines) { Assert.Equal(0, ModelCall.Count()); }
 }
 
 [Test(Bank)]
 void a_meter_row_is_written_only_by_the_call_path_and_never_changed() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("Beans.", 1000, 200));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("Beans.", 1000, 200));
   runas (Ines) { Summarise("beans"); }
   // App code makes none — not a curator, not the treasurer.
   runas (Ines) { Assert.Denied(() => ForgeMeterRow()); UnitOfWork.Discard(); }
@@ -259,11 +259,11 @@ void a_meter_row_is_written_only_by_the_call_path_and_never_changed() {
     var row = ModelCall.Single();
     Assert.Denied(() => { row.Delete(); UnitOfWork.Commit(); });
     UnitOfWork.Discard();
-    Assert.Throws<NotAuthorized>(() => ForgetModelCallsBefore(DateTime.UtcNow.AddDays(1)));
+    Assert.Throws<NotAuthorized>(() => ModelCall.ForgetBefore(DateTime.UtcNow.AddDays(1)));
   }
   runas (Tove) {
     Assert.Equal(1, ModelCall.Count());
-    Assert.Equal(1, ForgetModelCallsBefore(DateTime.UtcNow.AddDays(1)));
+    Assert.Equal(1, ModelCall.ForgetBefore(DateTime.UtcNow.AddDays(1)));
     UnitOfWork.Commit();
     Assert.Equal(0, ModelCall.Count());
   }
@@ -272,17 +272,17 @@ void a_meter_row_is_written_only_by_the_call_path_and_never_changed() {
 /// ⭐ A CALL MADE SOMEWHERE ELSE SITS ON THE METER WITH THE APP'S OWN. A host ran two calls on keys of its own; the
 /// treasurer records them as they were measured there. One says what it cost, and keeps that figure; the other does
 /// not, and is priced from the price book as it stood when it was made. Both are on the meter — what they were charged
-/// to, on which account, when — and `SpentOn` counts them. Nobody else records one; the meter's own scopes are its own,
+/// to, on which account, when — and `ModelCall.SpentOn` counts them. Nobody else records one; the meter's own scopes are its own,
 /// and a call is recorded once it has been made.
 [Test(Bank)]
 void a_call_made_somewhere_else_is_recorded_on_the_meter_as_it_was_measured_there() {
   var yesterday = DateTime.UtcNow.AddDays(-1);
   runas (Tove) {
-    var measured = RecordOutsideModelCall(new OutsideModelCall {
+    var measured = OutsideModelCall.Record(new OutsideModelCall {
       Model = "claude-opus-5-5", InputTokens = 41200, OutputTokens = 3900, CacheReadTokens = 380000, Cost = 1.42m,
       Account = "host-2 / Max B", At = yesterday, Purpose = "Build: lot A1", Scopes = ["lot:A1", " lot:A1 "], DurationMs = 61000,
     });
-    var priced = RecordOutsideModelCall(new OutsideModelCall { Model = "Small", InputTokens = 1000, OutputTokens = 200, Account = "host-2 / Max B" });
+    var priced = OutsideModelCall.Record(new OutsideModelCall { Model = "Small", InputTokens = 1000, OutputTokens = 200, Account = "host-2 / Max B" });
     UnitOfWork.Commit();
 
     var row = ModelCall.Single(c => c.Call == measured);
@@ -302,31 +302,31 @@ void a_call_made_somewhere_else_is_recorded_on_the_meter_as_it_was_measured_ther
     Assert.Equal("app:\nrequester:" + Tove.Id.ToString() + "\nmodel:claude-opus-5-5\nkey:host-2 / Max B\nlot:A1", row.Scopes);
     // The declared price of Small — $1 and $5 a million — as it stood when the call was made.
     Assert.Equal(2000, ModelCall.Single(c => c.Call == priced).CostMicros);
-    Assert.Equal(1.42m, SpentOn("lot:A1"));
-    Assert.Equal(1.422m, SpentOn("app:"));
+    Assert.Equal(1.42m, ModelCall.SpentOn("lot:A1"));
+    Assert.Equal(1.422m, ModelCall.SpentOn("app:"));
 
-    Assert.Throws<ValidationException>(() => RecordOutsideModelCall(new OutsideModelCall { Model = "Small", Scopes = ["model:Large"] }));
+    Assert.Throws<ValidationException>(() => OutsideModelCall.Record(new OutsideModelCall { Model = "Small", Scopes = ["model:Large"] }));
     // A key is named by the account the call ran on, never as a scope of its own.
-    Assert.Throws<ValidationException>(() => RecordOutsideModelCall(new OutsideModelCall { Model = "Small", Scopes = ["key:team-b"] }));
-    Assert.Throws<ValidationException>(() => RecordOutsideModelCall(new OutsideModelCall { Model = "Small", Scopes = ["requester:" + Omar.Id.ToString()] }));
-    Assert.Throws<ValidationException>(() => RecordOutsideModelCall(new OutsideModelCall { Model = "Small", At = DateTime.UtcNow.AddDays(1) }));
-    Assert.Throws<ValidationException>(() => RecordOutsideModelCall(new OutsideModelCall { Model = " " }));
+    Assert.Throws<ValidationException>(() => OutsideModelCall.Record(new OutsideModelCall { Model = "Small", Scopes = ["key:team-b"] }));
+    Assert.Throws<ValidationException>(() => OutsideModelCall.Record(new OutsideModelCall { Model = "Small", Scopes = ["requester:" + Omar.Id.ToString()] }));
+    Assert.Throws<ValidationException>(() => OutsideModelCall.Record(new OutsideModelCall { Model = "Small", At = DateTime.UtcNow.AddDays(1) }));
+    Assert.Throws<ValidationException>(() => OutsideModelCall.Record(new OutsideModelCall { Model = " " }));
   }
-  runas (Ines) { Assert.Throws<NotAuthorized>(() => RecordOutsideModelCall(new OutsideModelCall { Model = "Small", Cost = 0.01m })); }
-  runas (Omar) { Assert.Throws<NotAuthorized>(() => RecordOutsideModelCall(new OutsideModelCall { Model = "Small", Cost = 0.01m })); }
+  runas (Ines) { Assert.Throws<NotAuthorized>(() => OutsideModelCall.Record(new OutsideModelCall { Model = "Small", Cost = 0.01m })); }
+  runas (Omar) { Assert.Throws<NotAuthorized>(() => OutsideModelCall.Record(new OutsideModelCall { Model = "Small", Cost = 0.01m })); }
   runas (Tove) { Assert.Equal(2, ModelCall.Count()); }
 }
 
 /// ⭐ PLATFORM-917. What a host measured of a session reaches the meter whole: its cache writes — those that last an hour
 /// at the hour's price — and its largest turn (`PeakContextTokens`). And the price book holds what a model is beside what
-/// it costs: the hour's write price and its input window, read back as one answer (`InputWindowOf`) — the price book's
+/// it costs: the hour's write price and its input window, read back as one answer (`ModelPrice.InputWindowOf`) — the price book's
 /// row, else the app's declaration, else the provider's — and kept when a new price says nothing of it.
 [Test(Bank)]
 void the_price_book_holds_a_models_window_and_a_call_from_elsewhere_its_writes_and_largest_turn() {
   runas (Tove) {
-    SetModelPrice("claude-opus-5-5", 5, 25, cacheRead: 0.5m, cacheWrite: 6.25m, cacheWriteHour: 10, inputWindow: 1000000);
+    ModelPrice.Set("claude-opus-5-5", 5, 25, cacheRead: 0.5m, cacheWrite: 6.25m, cacheWriteHour: 10, inputWindow: 1000000);
     UnitOfWork.Commit();
-    var id = RecordOutsideModelCall(new OutsideModelCall { Model = "claude-opus-5-5", InputTokens = 1000, OutputTokens = 100,
+    var id = OutsideModelCall.Record(new OutsideModelCall { Model = "claude-opus-5-5", InputTokens = 1000, OutputTokens = 100,
       CacheWriteTokens = 3000, CacheWriteHourTokens = 2000, PeakContextTokens = 122050, Account = "host-2 / Max B" });
     UnitOfWork.Commit();
     var row = ModelCall.Single(c => c.Call == id);
@@ -335,29 +335,29 @@ void the_price_book_holds_a_models_window_and_a_call_from_elsewhere_its_writes_a
     Assert.Equal(2000, row.CacheWriteHourTokens);
     // 1000 in at $5, 100 out at $25, 1000 written for five minutes at $6.25 and 2000 for an hour at $10, a million each.
     Assert.Equal(33750, row.CostMicros);
-    Assert.Equal(1000000, InputWindowOf("claude-opus-5-5"));
-    Assert.Throws<ValidationException>(() => RecordOutsideModelCall(new OutsideModelCall { Model = "Small", PeakContextTokens = -1 }));
-    Assert.Throws<ValidationException>(() => SetModelPrice("Small", 1, 5, inputWindow: -1));
+    Assert.Equal(1000000, ModelPrice.InputWindowOf("claude-opus-5-5"));
+    Assert.Throws<ValidationException>(() => OutsideModelCall.Record(new OutsideModelCall { Model = "Small", PeakContextTokens = -1 }));
+    Assert.Throws<ValidationException>(() => ModelPrice.Set("Small", 1, 5, inputWindow: -1));
 
     // A new price that says nothing of the window keeps it; one that says 0 leaves it to nobody here.
-    SetModelPrice("claude-opus-5-5", 6, 30);
+    ModelPrice.Set("claude-opus-5-5", 6, 30);
     UnitOfWork.Commit();
-    Assert.Equal(1000000, InputWindowOf("claude-opus-5-5"));
-    Assert.Equal(6m, PriceOf("claude-opus-5-5").Input);
-    SetModelPrice("claude-opus-5-5", 6, 30, inputWindow: 0);
+    Assert.Equal(1000000, ModelPrice.InputWindowOf("claude-opus-5-5"));
+    Assert.Equal(6m, ModelPrice.InForce("claude-opus-5-5").Input);
+    ModelPrice.Set("claude-opus-5-5", 6, 30, inputWindow: 0);
     UnitOfWork.Commit();
-    Assert.Equal(0, InputWindowOf("claude-opus-5-5"));
+    Assert.Equal(0, ModelPrice.InputWindowOf("claude-opus-5-5"));
 
     // A model the bank declares: its own declaration over its provider's; its provider's when it declares none; the
     // price book's row over both.
-    Assert.Equal(200000, InputWindowOf("Large"));
-    Assert.Equal(128000, InputWindowOf("Small"));
-    SetModelPrice("Large", 10, 50);
+    Assert.Equal(200000, ModelPrice.InputWindowOf("Large"));
+    Assert.Equal(128000, ModelPrice.InputWindowOf("Small"));
+    ModelPrice.Set("Large", 10, 50);
     UnitOfWork.Commit();
-    Assert.Equal(200000, InputWindowOf("Large"));
-    SetModelPrice("Small", 1, 5, inputWindow: 400000);
+    Assert.Equal(200000, ModelPrice.InputWindowOf("Large"));
+    ModelPrice.Set("Small", 1, 5, inputWindow: 400000);
     UnitOfWork.Commit();
-    Assert.Equal(400000, InputWindowOf("Small"));
+    Assert.Equal(400000, ModelPrice.InputWindowOf("Small"));
   }
 }
 
@@ -371,7 +371,7 @@ void Stewards() {
 
 [Test(Stewards)]
 void a_call_is_read_by_whoever_reads_what_it_is_charged_to_and_nobody_else() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("A line.", 100, 20));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("A line.", 100, 20));
   runas (Omar) {
     SummariseFor("A1", "Early dwarf beans.");
     SummariseFor("B2", "Late runner beans.");
@@ -394,13 +394,13 @@ void a_call_is_read_by_whoever_reads_what_it_is_charged_to_and_nobody_else() {
 
 [Test(Bank)]
 void a_new_price_applies_from_its_moment_and_a_call_keeps_the_price_it_was_made_at() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("Beans.", 1000, 200));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("Beans.", 1000, 200));
   runas (Ines) { Summarise("beans"); }                       // at the declared price: $1 and $5 a million
 
-  runas (Tove) { SetModelPrice("Small", 2, 10); UnitOfWork.Commit(); }
+  runas (Tove) { ModelPrice.Set("Small", 2, 10); UnitOfWork.Commit(); }
   runas (Ines) { Summarise("peas"); }                        // at the price book's: $2 and $10
 
-  runas (Tove) { SetModelPrice("Small", 4, 20, from: DateTime.UtcNow.AddDays(7)); UnitOfWork.Commit(); }
+  runas (Tove) { ModelPrice.Set("Small", 4, 20, from: DateTime.UtcNow.AddDays(7)); UnitOfWork.Commit(); }
   runas (Ines) { Summarise("oats"); }                        // next week's price is not today's
   TestClock.Advance(TimeSpan.FromDays(8));
   runas (Ines) { Summarise("rye"); }                         // …and now it is
@@ -427,10 +427,10 @@ void a_new_price_applies_from_its_moment_and_a_call_keeps_the_price_it_was_made_
 [Test(Bank)]
 [runas(Tove)]
 void reserve_for_tokens_is_what_a_call_of_that_size_holds() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("Beans.", 10, 1));
-  var request = RequestOf("Summarise this grower's note: " + SeedLot.Single(l => l.Code == "A1").Note);
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("Beans.", 10, 1));
+  var request = LlmRequest.FromPrompt("Summarise this grower's note: " + SeedLot.Single(l => l.Code == "A1").Note);
   request.MaxTokens = 300;
-  var prompt = EstimateTokens(request);
+  var prompt = LlmRequest.EstimateTokens(request);
 
   var held = Llm.ReserveFor(prompt, 300, "Large");
   Assert.Equal(prompt * 20 + 300 * 50, held);
@@ -455,7 +455,7 @@ void a_scripted_model_that_caches_nothing_reserves_no_cache_write() {
   Assert.Equal(4000 * 10 + 300 * 50, Llm.ReserveFor(4000, 300, "Plain"));
   Assert.Equal(4000 * 20 + 300 * 50, Llm.ReserveFor(4000, 300, "Large"));
 
-  SetModelPrice("Plain", 3, 15);
+  ModelPrice.Set("Plain", 3, 15);
   UnitOfWork.Commit();
   var price = ModelPrice.Single(p => p.Model == "Plain");
   Assert.Equal(3m, price.CacheWrite ?? 0);
@@ -474,7 +474,7 @@ void a_price_set_right_after_a_model_change_is_saved_or_refused_in_plain_words()
   runas (Tove) {
     // The change, then its price with every rate said — Foundry's order before it had to turn it round.
     new CatalogueModelChoice { Number = 1, Model = "scripted-catalogue-2" };
-    SetModelPrice("Catalogue", 3, 15, cacheRead: 0.3m, cacheWrite: 3.75m, cacheWriteHour: 6);
+    ModelPrice.Set("Catalogue", 3, 15, cacheRead: 0.3m, cacheWrite: 3.75m, cacheWriteHour: 6);
     UnitOfWork.Commit();
     Assert.Equal("scripted-catalogue-2", CatalogueModelId());
     var first = ModelPrice.Single(p => p.Model == "Catalogue");
@@ -485,7 +485,7 @@ void a_price_set_right_after_a_model_change_is_saved_or_refused_in_plain_words()
     // (Caught with try, not Assert.Throws: a read-via refusal does not fire inside a deferred Assert.Throws block.)
     new CatalogueModelChoice { Number = 2, Model = "scripted-catalogue-3" };
     var said = "";
-    try { SetModelPrice("Catalogue", 4, 20); } catch (ConflictException e) { said = e.Message; }
+    try { ModelPrice.Set("Catalogue", 4, 20); } catch (ConflictException e) { said = e.Message; }
     Assert.Equal("The price of Catalogue leaves its cache rates to be read from how its provider caches it, and the "
       + "app's models (app.Llm) cannot be read now. Give cacheRead, cacheWrite and cacheWriteHour; or, if the app's models "
       + "read a change this unit of work has not saved yet, set the price before that change or once it is saved.", said);
@@ -493,7 +493,7 @@ void a_price_set_right_after_a_model_change_is_saved_or_refused_in_plain_words()
     Assert.Equal(1, ModelPrice.Count(p => p.Model == "Catalogue"));
 
     // Once the change is saved, it goes in.
-    SetModelPrice("Catalogue", 4, 20);
+    ModelPrice.Set("Catalogue", 4, 20);
     UnitOfWork.Commit();
     Assert.Equal("scripted-catalogue-3", CatalogueModelId());
     Assert.Equal(2, ModelPrice.Count(p => p.Model == "Catalogue"));
@@ -502,7 +502,7 @@ void a_price_set_right_after_a_model_change_is_saved_or_refused_in_plain_words()
 
 [Test(Bank)]
 void tokens_read_from_the_providers_cache_are_priced_as_such() {
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     var answer = Scripted.Text("Yes.", 1000, 100);
     answer.CacheReadTokens = 8000;
     return answer;
@@ -517,7 +517,7 @@ void tokens_read_from_the_providers_cache_are_priced_as_such() {
 
 [Test(Bank)]
 void prices_are_set_only_by_who_manages_the_spend_and_only_through_the_kit() {
-  runas (Ines) { Assert.Throws<NotAuthorized>(() => SetModelPrice("Large", 0, 0)); }
+  runas (Ines) { Assert.Throws<NotAuthorized>(() => ModelPrice.Set("Large", 0, 0)); }
   runas (Tove) { Assert.Denied(() => ForgePrice()); UnitOfWork.Discard(); }
   runas (Tove) { Assert.Equal(0, ModelPrice.Count()); }
 }
@@ -527,7 +527,7 @@ void prices_are_set_only_by_who_manages_the_spend_and_only_through_the_kit() {
 [Test(Bank)]
 [runas(Ines)]
 void a_streamed_answer_is_passed_on_and_metered_from_its_closing_event() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("Beans keep five years.", 1000, 200));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("Beans keep five years.", 1000, 200));
   Assert.Equal("Beans keep five years.", Recite("How long do beans keep?"));
   var row = ModelCall.Single();
   Assert.Equal(ModelCallKind.Stream, row.Kind);
@@ -538,7 +538,7 @@ void a_streamed_answer_is_passed_on_and_metered_from_its_closing_event() {
 [Test(Bank)]
 [runas(Ines)]
 void the_closing_event_of_a_stream_says_who_served_it_and_what_it_cost() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("Beans.", 400, 100));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("Beans.", 400, 100));
   var closing = ClosingOf("Summarise: beans");
   Assert.Equal(LlmStreamEventKind.MessageComplete, closing.Kind);
   Assert.Equal("Small", closing.Model);
@@ -552,7 +552,7 @@ void the_closing_event_of_a_stream_says_who_served_it_and_what_it_cost() {
 [Test(Bank)]
 [runas(Ines)]
 void a_stream_whose_provider_fails_before_it_begins_is_served_by_the_next_candidate() {
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     if (model == "Small") { throw new ExternalServiceException("scripted-small answered 429"); }
     return Scripted.Text("Five years.", 1000, 200);
   });
@@ -572,7 +572,7 @@ void a_stream_whose_provider_fails_before_it_begins_is_served_by_the_next_candid
 [Test(Bank)]
 [runas(Ines)]
 void a_call_on_a_key_is_served_by_that_keys_client_and_recorded_on_it() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text(model + " sent " + request.Model, 1000, 200));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text(model + " sent " + request.Model, 1000, 200));
   var result = SummariseOnKey("fund", "Early dwarf beans.");
   Assert.Equal("key:fund sent scripted-small", result.Text());
   Assert.Equal("Small", result.Model);
@@ -583,7 +583,7 @@ void a_call_on_a_key_is_served_by_that_keys_client_and_recorded_on_it() {
   Assert.Contains("key:fund", row.Scopes);
   Assert.Contains("lot:A1", row.Scopes);
   Assert.Equal(2000, row.CostMicros);
-  Assert.Equal(0.002m, SpentOn("key:fund"));
+  Assert.Equal(0.002m, ModelCall.SpentOn("key:fund"));
   // A call that names no key is the model's own, as before: no key on its row.
   Assert.Equal("Small sent scripted-small", Summarise("beans"));
   Assert.Equal("", ModelCall.Single(c => c.Call != result.Call).Account);
@@ -615,12 +615,12 @@ void a_key_says_which_efforts_a_model_takes_on_it_and_whether_it_thinks() {
 [Test(Bank)]
 [runas(Ines)]
 void a_call_naming_a_key_the_app_does_not_hold_is_refused_and_sends_nothing() {
-  ScriptedAnswer.Stub((model, request) => { new Heard { What = "asked", About = model }; return Scripted.Text("Beans."); });
+  ScriptedModel.AnswerFor.Stub((model, request) => { new Heard { What = "asked", About = model }; return Scripted.Text("Beans."); });
   var refused = Assert.Throws<LlmKeyRefused>(() => SummariseOnKey("ghost", "beans"));
   Assert.Equal("ghost", refused.Key);
   Assert.Contains("holds no model key 'ghost'", refused.Message);
-  Assert.Throws<LlmKeyRefused>(() => await Llm.Complete(RequestOf("beans"), new LlmCall { Scopes = ["key:fund"] }));
-  Assert.Throws<LlmKeyRefused>(() => await Llm.Complete(RequestOf("beans"), new LlmCall { Key = "members", Scopes = ["key:fund"] }));
+  Assert.Throws<LlmKeyRefused>(() => await Llm.Complete(LlmRequest.FromPrompt("beans"), new LlmCall { Scopes = ["key:fund"] }));
+  Assert.Throws<LlmKeyRefused>(() => await Llm.Complete(LlmRequest.FromPrompt("beans"), new LlmCall { Key = "members", Scopes = ["key:fund"] }));
   Assert.Equal(0, ModelCall.Count());
   Assert.Equal(0, LlmHold.Count());
   Assert.Equal(0, Heard.Count(h => h.What == "asked"));
@@ -634,7 +634,7 @@ void a_call_naming_a_key_the_app_does_not_hold_is_refused_and_sends_nothing() {
 [runas(Ines)]
 void a_call_on_a_key_never_falls_back_to_another_key_or_the_models_own_client() {
   // Each script fails in its own name — and the meter keeps what each failure said — so a row says which client it went to.
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     if (request.Model == "scripted-large" || model == "key:members") { throw new ExternalServiceException(model + " is down"); }
     return Scripted.Text("from " + model + " as " + request.Model);
   });
@@ -665,7 +665,7 @@ void a_call_on_a_key_never_falls_back_to_another_key_or_the_models_own_client() 
 /// own code, with nobody signed in, runs on the fund's key.
 [Test(Bank)]
 void a_signed_in_caller_spends_only_the_keys_the_app_lets_them() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("from " + model));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("from " + model));
   runas (Omar) {
     var refused = Assert.Throws<LlmKeyRefused>(() => SummariseOnKey("fund", "beans"));
     Assert.Equal("fund", refused.Key);
@@ -685,8 +685,8 @@ void a_signed_in_caller_spends_only_the_keys_the_app_lets_them() {
 [Test(Bank)]
 [runas(Ines)]
 void the_default_key_serves_a_call_that_names_none() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("from " + model));
-  DefaultModelKey.Stub(() => "fund");
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("from " + model));
+  LlmKey.DefaultId.Stub(() => "fund");
   Assert.Equal("from key:fund", Summarise("beans"));
   var row = ModelCall.Single();
   Assert.Equal("fund", row.Account);
@@ -698,20 +698,20 @@ void the_default_key_serves_a_call_that_names_none() {
 /// clients — and a caller the app keeps off that key is refused, as their call would be.
 [Test(Bank)]
 void the_forms_kept_from_2_9_run_on_the_default_key_and_refuse_a_caller_kept_off_it() {
-  DefaultModelKey.Stub(() => "members");
+  LlmKey.DefaultId.Stub(() => "members");
   var facts = new LlmTaskFacts { Kind = LlmTaskKind.Reason };
   runas (Ines) {
     // The bank sends reasoning to Large first; the members' key serves Small alone.
-    var route = RouteFor(facts);
+    var route = LlmTaskFacts.RouteFor(facts);
     Assert.Equal(1, route.Ordered.Count);
     Assert.Equal("Small", route.Ordered[0]);
     Assert.Contains("does not serve it", route.Rejected[0].Reason);
-    Assert.Equal("Small", RouteOrRefuse(facts).Ordered[0]);
-    Assert.Contains("key:members", ScopesOf(new LlmCall(), "Small"));
+    Assert.Equal("Small", LlmTaskFacts.RouteOrRefuse(facts).Ordered[0]);
+    Assert.Contains("key:members", LlmCall.ScopesOf(new LlmCall(), "Small"));
   }
-  DefaultModelKey.Stub(() => "fund");
+  LlmKey.DefaultId.Stub(() => "fund");
   runas (Omar) {
-    Assert.Throws<LlmKeyRefused>(() => RouteFor(facts));
-    Assert.Throws<LlmKeyRefused>(() => ScopesOf(new LlmCall(), "Small"));
+    Assert.Throws<LlmKeyRefused>(() => LlmTaskFacts.RouteFor(facts));
+    Assert.Throws<LlmKeyRefused>(() => LlmCall.ScopesOf(new LlmCall(), "Small"));
   }
 }

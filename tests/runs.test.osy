@@ -9,7 +9,7 @@ using SeedBank;
 
 [Test(Bank)]
 void a_call_made_in_a_run_is_charged_to_the_workflow_and_to_that_run() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
   Guid id = Guid.Empty;
   Guid? run = null;
   runas (Ines) {
@@ -27,22 +27,22 @@ void a_call_made_in_a_run_is_charged_to_the_workflow_and_to_that_run() {
     Assert.Equal(2, calls.Count);
     var inRun = calls[0].Scopes.Split("\n");
     Assert.Contains("workflow:TrialFlow", inRun);
-    Assert.Contains(RunScope("TrialFlow", run!), inRun);
+    Assert.Contains(LlmCall.RunScope("TrialFlow", run!), inRun);
     var plain = calls[1].Scopes;
     Assert.False(plain.Contains("workflow:"));
     Assert.False(plain.Contains("run."));
     // What that run cost, and what the workflow has cost in all, read from the meter.
-    Assert.Equal(0.002m, SpentOn(RunScope("TrialFlow", run!)));
-    Assert.Equal(0.002m, SpentOn(WorkflowScope("TrialFlow")));
+    Assert.Equal(0.002m, ModelCall.SpentOn(LlmCall.RunScope("TrialFlow", run!)));
+    Assert.Equal(0.002m, ModelCall.SpentOn(LlmCall.WorkflowScope("TrialFlow")));
   }
 }
 
 [Test(Bank)]
 void a_budget_for_each_run_gives_every_run_an_allowance_of_its_own() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
   // Each run of a trial may spend 0.8 cents: one reading fits (it reserves 0.5012 and uses 0.2), a second does too
   // (0.2 used + 0.5012 held), a third does not (0.4 used + 0.5012 held).
-  runas (Tove) { SetBudget(RunKind("TrialFlow"), "", LlmBudgetWindow.Total, 0.008m); UnitOfWork.Commit(); }
+  runas (Tove) { LlmBudget.Set(LlmCall.RunKind("TrialFlow"), "", LlmBudgetWindow.Total, 0.008m); UnitOfWork.Commit(); }
   runas (Ines) {
     var greedy = RunTrial("A1", readings: 3);
     Workflow.Settle(greedy);
@@ -52,16 +52,16 @@ void a_budget_for_each_run_gives_every_run_an_allowance_of_its_own() {
     var modest = RunTrial("B2", readings: 2);
     Workflow.Settle(modest);
     Assert.Equal(TrialStatus.Read, modest.Status);
-    Assert.Equal(0.004m, SpentIn(RunKind("TrialFlow"), modest.Run!.ToString(), LlmBudgetWindow.Total));
-    Assert.Equal(0.004m, SpentIn(RunKind("TrialFlow"), greedy.Run!.ToString(), LlmBudgetWindow.Total));
+    Assert.Equal(0.004m, LlmSpend.SpentIn(LlmCall.RunKind("TrialFlow"), modest.Run!.ToString(), LlmBudgetWindow.Total));
+    Assert.Equal(0.004m, LlmSpend.SpentIn(LlmCall.RunKind("TrialFlow"), greedy.Run!.ToString(), LlmBudgetWindow.Total));
   }
 }
 
 [Test(Bank)]
 void a_call_that_says_what_it_is_charged_to_is_not_charged_to_the_run_it_is_made_in() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
   runas (Ines) {
-    Assert.Equal(0, RunScopes().Count);                  // outside a run there is nothing to charge
+    Assert.Equal(0, LlmCall.RunScopes().Count);                  // outside a run there is nothing to charge
     var trial = RunTrial("A1", chargedToTheLot: true);
     Workflow.Settle(trial);
     Assert.Equal(TrialStatus.Read, trial.Status);

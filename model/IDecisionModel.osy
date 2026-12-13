@@ -1,0 +1,14 @@
+namespace Osysharp.Llm;
+
+/// ⭐ WHAT A TYPED-DECISION MODEL IMPLEMENTS — a model built to return a value of a schema given in advance, with a
+/// confidence, rather than text: a classifier, a scorer, an extractor. An app names one on a model it declares
+/// (`LlmModel.Decider`), and `Llm.Decide<T>` calls it.
+///
+/// The contract is the KIND of model, not a vendor: a hosted API and a self-hosted open-weight model are each a class
+/// implementing this. A model that only chats needs none — `Llm.Decide<T>` asks a chat model the same question
+/// through `ILlmClient`, slower and with an uncalibrated confidence.
+///
+/// ⛔ ONLY THIS PACKAGE CALLS IT, as for `ILlmClient`: `Decide` is `internal`, and `Llm.Decide<T>` is how it is reached.
+public interface IDecisionModel {
+  internal LlmDecision Decide(LlmDecisionRequest request);
+}

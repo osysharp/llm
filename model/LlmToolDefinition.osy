@@ -1,0 +1,15 @@
+namespace Osysharp.Llm;
+
+/// A tool the model may call. `InputSchemaJson` is a JSON Schema object — `Json.SchemaOf<T>()` writes one.
+public class LlmToolDefinition {
+  public string Name = "";
+  public string Description = "";
+  public string InputSchemaJson = "";
+
+  /// Whether a model request with tools comes only from the agents kit — `LlmSetup.ToolsOnlyThroughAgents`, as this call
+  /// reads it. A member of its own so a test can say what an organisation set:
+  /// `LlmToolDefinition.OnlyThroughAgentsInForce.Stub(() => true);`.
+  /// Answered to whoever may call a model.
+  [Authorize(UsesModels)]
+  public static bool OnlyThroughAgentsInForce() { return App.Setting<LlmSetup>().ToolsOnlyThroughAgents; }
+}

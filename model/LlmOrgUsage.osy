@@ -1,0 +1,65 @@
+namespace Osysharp.Llm;
+
+/// ⭐ WHAT THE APP'S CALLS HAVE USED OF ITS ORGANISATION'S MONTHLY TOKEN CEILING (`LlmSetup.MonthlyTokens`, ORGPOL OP-FP2):
+/// one row a calendar month (UTC), the tokens every served call reported — prompt, answer and cache, as its provider
+/// counted them, and what calls on their way have reserved (ORGPOL OP-FP2b). Unlike `LlmSpend` it answers to no policy of
+/// the app's: it is written by the kit's reserve/settle pair alone (`Reserve`, `LlmSpend.Settle`), both
+/// internal, and nothing deletes it — not `ManagesModelSpend`, not `ModelCall.ForgetRequester` (it names nobody).
+[Unique(Month)]
+public entity LlmOrgUsage {
+  /// The first day of the month (UTC).
+  [Immutable] DateOnly Month;
+  /// Tokens used so far this month, and reserved by calls on their way. Moved only by `+=` in `Reserve` and
+  /// `LlmSpend.Settle`, one statement relative to the stored row.
+  long Tokens = 0;
+  int Calls = 0;
+
+  security {
+    allow read when ManagesModelSpend || ReadsModelUsage;
+    allow read via Reserve, LlmSpend.Settle;
+    allow create, update when UsesModels;
+    // SECURITY-INVARIANT(llm-the-months-token-count-is-the-kits-alone): the month's count is created and moved only by
+    // the kit's reserve/settle pair (`Reserve`, `LlmSpend.Settle`, both internal, so no request can name
+    // them) and is never deleted, so an app cannot lower what its calls have used and spend past its organisation's
+    // ceiling. Failure mode: a delete or an update from app code resets the month to 0. Guarded by tests/policy.test.osy
+    // `the_app_cannot_delete_or_lower_the_months_count` and Platform.Tests
+    // `APackagesInternalFunctionIsNotARequestsToNameTests.NeitherRouteRunsTheKitsTokenReservation`.
+    deny create except via LlmSpend.Settle, Reserve;
+    deny update Tokens except via LlmSpend.Settle, Reserve;
+    deny update Calls except via LlmSpend.Settle;
+    deny delete;
+  }
+
+  /// The monthly token ceiling as this call reads it — `LlmSetup.MonthlyTokens`. A member of its own so a test can say
+  /// what an organisation set: `LlmOrgUsage.MonthlyTokensInForce.Stub(() => 5000);`. Answered to whoever may call a model.
+  [Authorize(UsesModels)]
+  public static long MonthlyTokensInForce() { return App.Setting<LlmSetup>().MonthlyTokens; }
+
+  /// ⭐ RESERVE ONE CALL'S TOKENS AGAINST THE ORGANISATION'S CEILING, atomically (ORGPOL OP-FP2b): behind the turnstile,
+  /// read what this month has counted, refuse when `asked` more would take it past the ceiling, else add `asked` to it —
+  /// committed at once, in a unit of work of its own, so a call started a moment later reads it. The call settles the
+  /// difference when it is answered (`LlmSpend.Settle`); a call that fails before anything is sent gives it back; a
+  /// stream its reader walks away from keeps it.
+  [Server, Authorize(UsesModels), CommitsAlone]
+  internal static LlmOrgReservation Reserve(long asked) {
+    var ceiling = MonthlyTokensInForce();
+    var month = LlmBudget.PeriodOf(LlmBudgetWindow.Month, DateTime.UtcNow);
+    LlmTurnstile.Pass();
+    var usage = LlmOrgUsage.FirstOrDefault(u => u.Month == month);
+    long used = usage == null ? 0 : usage!.Tokens;
+    if (asked < 1 || used + asked > ceiling) {
+      UnitOfWork.Discard();
+      return new LlmOrgReservation { Taken = false, Used = used, Ceiling = ceiling, Month = month };
+    }
+    if (usage == null) { usage = new LlmOrgUsage { Month = month }; }
+    usage.Tokens += asked;
+    return new LlmOrgReservation { Taken = true, Used = used, Ceiling = ceiling, Month = month };
+  }
+
+  /// Give back what a candidate reserved of the month, when nothing was sent to it.
+  public static void GiveBack(LlmAdmission admission) {
+    if (admission.OrgReserved <= 0) { return; }
+    LlmSpend.Settle(admission.Opening.Call, 0, null, null, 0, admission.OrgReserved, admission.OrgMonth);
+    admission.OrgReserved = 0;
+  }
+}

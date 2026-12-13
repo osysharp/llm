@@ -1,0 +1,13 @@
+namespace Osysharp.Llm;
+
+/// Why the model stopped.
+public enum LlmStopReason {
+  /// It finished what it had to say.
+  EndTurn,
+  /// It wants tools run — the response carries `ToolUse` blocks.
+  ToolUse,
+  /// It hit `MaxTokens` mid-answer.
+  MaxTokens,
+  /// It reached a stop sequence.
+  StopSequence,
+}

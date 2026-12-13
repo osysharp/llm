@@ -1,0 +1,102 @@
+namespace Osysharp.Llm;
+
+/// What a million tokens cost on one model at this moment, and the price-book row that says so.
+public class LlmPricePoint {
+  public decimal Input = 0;
+  public decimal Output = 0;
+  public decimal CacheRead = 0;
+  /// A million tokens written to the cache for the provider's short lifetime, and for its long one (Anthropic's five
+  /// minutes and hour).
+  public decimal CacheWrite = 0;
+  public decimal CacheWriteHour = 0;
+  /// What a thousand uses of the provider's web search, and of its web fetch, cost.
+  public decimal WebSearch = 0;
+  public decimal WebFetch = 0;
+  /// The model's input window in tokens (`ModelPrice.InputWindowOf`). 0: nobody says.
+  public int InputWindow = 0;
+  /// The `ModelPrice` row, or null when the price is the one on the model's own declaration.
+  public Guid? Row;
+
+  /// What some tokens cost at a price, in millionths of a dollar, rounded UP — a price per million tokens in dollars is
+  /// a price per token in millionths. With the uses of the provider's own web tools beside them: a price per thousand
+  /// uses in dollars is a thousand millionths a use for each dollar.
+  ///
+  /// `cacheWriteHourTokens` is how many of `cacheWriteTokens` were written for the provider's long lifetime (Anthropic's
+  /// hour), priced at `CacheWriteHour`; the rest were written for its short one, at `CacheWrite`.
+  public static long CostMicros(LlmPricePoint price, int inputTokens, int outputTokens, int cacheReadTokens, int cacheWriteTokens,
+                         int webSearches = 0, int webFetches = 0, int cacheWriteHourTokens = 0) {
+    var hour = cacheWriteHourTokens > 0 ? cacheWriteHourTokens : 0;
+    var fiveMinutes = cacheWriteTokens > hour ? cacheWriteTokens - hour : 0;
+    var cost = inputTokens * price.Input + outputTokens * price.Output
+             + cacheReadTokens * price.CacheRead + fiveMinutes * price.CacheWrite + hour * price.CacheWriteHour
+             + webSearches * price.WebSearch * 1000 + webFetches * price.WebFetch * 1000;
+    return (long)Math.Ceiling(cost);
+  }
+
+  /// ⭐ THE PRICE A CALL'S PROMPT IS RESERVED AT: the dearest rate the provider may write this request at, from how it
+  /// caches the model (`LlmCaching`), so the reservation never holds less than the provider may bill.
+  ///   - `Automatic` (OpenAI, Gemini): any request may be written, at any lifetime — the dearest write price.
+  ///   - `None` (a provider that says nothing): the same, whatever the request holds — it may cache by itself (gpt-5.6
+  ///     behind a proxy or another endpoint writes a one-off prompt at 1.25 times input), so every call is held at the
+  ///     dearest write price: the price book's conservative 1.25 and 2 times `Input` unless its price says less.
+  ///   - `Explicit` (Anthropic): the long write price when the request holds `Shared` or `Session` content; the short one
+  ///     when a round of tools follows; else `Input`. Its kit places every mark, and places no other (`CachingOf`).
+  ///   - `Never` (a provider that caches nothing): `Input` — nothing is ever written, whatever the price says a write costs.
+  /// A provider whose writes are settled beside the prompt (`WritesBesidePrompt`) is held at `Input` PLUS that write: its
+  /// kit may charge a written token once as input and again as a write.
+  public static LlmPricePoint ReservedPrice(LlmPricePoint price, LlmWalk walk, LlmCaching caching) {
+    var prompt = price.Input;
+    if (walk.SendsNoPrompt || caching.Kind == LlmCacheKind.Never) { return PricedAt(price, prompt); }
+    var always = caching.Kind != LlmCacheKind.Explicit;
+    var write = 0m;
+    if ((always || walk.WritesLong) && price.CacheWriteHour > write) { write = price.CacheWriteHour; }
+    if ((always || walk.WritesRound) && price.CacheWrite > write) { write = price.CacheWrite; }
+    if (caching.WritesBesidePrompt) { return PricedAt(price, prompt + write); }
+    return PricedAt(price, write > prompt ? write : prompt);
+  }
+
+  /// `price` with its prompt priced at `prompt`.
+  public static LlmPricePoint PricedAt(LlmPricePoint price, decimal prompt) {
+    return new LlmPricePoint { Input = prompt, Output = price.Output, CacheRead = price.CacheRead, CacheWrite = price.CacheWrite,
+                               CacheWriteHour = price.CacheWriteHour, WebSearch = price.WebSearch, WebFetch = price.WebFetch,
+                               InputWindow = price.InputWindow, Row = price.Row };
+  }
+
+  /// ⭐ WHAT ONE CANDIDATE IS RESERVED, in millionths of a dollar — `ModelCall.ReservedMicros`, and what `Llm.ReserveFor`
+  /// answers: the prompt of every round allowed at the dearest rate the provider may write it (`ReservedPrice`), the answer's
+  /// bound for every round, and the provider's own tools at the most uses the request allows — a search is priced, and
+  /// held, before it is made.
+  internal static long ReservedMicrosOf(LlmWalk walk, LlmPricePoint price, LlmCaching caching, int outTokens) {
+    return CostMicros(ReservedPrice(price, walk, caching), LlmWalk.ReservedInputTokens(walk, outTokens), LlmWalk.ReservedOutputTokens(walk, outTokens),
+                      0, 0, walk.MostWebSearches, walk.MostWebFetches);
+  }
+
+  /// ⭐ `Llm.ReserveFor` — what `CompleteWith` / `StreamWith` would reserve for `request` on the app's model `name`, as the
+  /// call itself works it out: on the kit's own copy, its order checked first (`LlmRequest.RequireCacheOrder`), on the key a call that
+  /// names `name` and `keyId` runs on (null: the one a call naming no key runs on), with the price in force now. Pure: it
+  /// routes, holds, records and sends nothing, and judges no budget, ceiling or switch — it answers what would be held,
+  /// not whether it would be admitted.
+  internal static long ReservationFor(LlmRequest request, string name, string? keyId) {
+    var copy = LlmRequest.SentCopyOf(request);
+    LlmRequest.RequireCacheOrder(copy);
+    var model = LlmModel.Named(name);
+    var key = LlmKey.ForCall(new LlmCall { Model = name, Key = keyId });
+    var walk = LlmWalk.ForRequest(copy);
+    walk.PromptTokens = LlmRequest.EstimateTokens(copy);
+    return LlmPricePoint.ReservedMicrosOf(walk, ModelPrice.InForce(name), LlmCaching.ForModel(model, key), LlmModel.OutputBound(copy.MaxTokens ?? 0, model));
+  }
+
+  /// ⭐ `Llm.ReserveFor(promptTokens, answerTokens, …)` — the same function as a call, on a walk that holds a prompt of that
+  /// size written at the dearest rate the provider may write it (reused content and a round of tools: `WritesLong`,
+  /// `WritesRound`), with no provider tools. Pure, as `ReservationFor`.
+  internal static long ReservationForTokens(int promptTokens, int answerTokens, string name, string? keyId) {
+    if (promptTokens < 0 || answerTokens < 0) {
+      throw new ArgumentException($"A reservation is asked for 0 or more tokens of prompt and of answer, not {promptTokens} "
+        + $"and {answerTokens}.");
+    }
+    var model = LlmModel.Named(name);
+    var key = LlmKey.ForCall(new LlmCall { Model = name, Key = keyId });
+    var walk = new LlmWalk { PromptTokens = promptTokens, WritesLong = true, WritesRound = true };
+    return LlmPricePoint.ReservedMicrosOf(walk, ModelPrice.InForce(name), LlmCaching.ForModel(model, key), LlmModel.OutputBound(answerTokens, model));
+  }
+}

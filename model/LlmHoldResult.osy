@@ -1,0 +1,21 @@
+namespace Osysharp.Llm;
+
+/// What a reservation answered.
+public class LlmHoldResult {
+  public LlmHoldRefusal Refusal = LlmHoldRefusal.None;
+  /// Something was held and must be settled. False when the call falls under no budget and its model has no cap:
+  /// there was nothing to hold, and there is nothing to settle.
+  public bool Held = false;
+  /// The sentence to show, when refused.
+  public string Why = "";
+  /// The budget that refused, and what is left of it.
+  public string Scope = "";
+  public string Subject = "";
+  public LlmBudgetWindow Window = LlmBudgetWindow.Day;
+  public long LeftMicros = 0;
+  /// The refusing budget (or the call) says to step down to a cheaper model rather than stop.
+  public bool StepDown = false;
+  /// The refusing budget's row and the period it refused in — what `LlmSpend.NoteBudgetRefusal` counts against.
+  public Guid? Budget;
+  public DateOnly Period;
+}

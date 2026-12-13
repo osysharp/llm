@@ -1,0 +1,9 @@
+namespace Osysharp.Llm;
+
+/// What a call does when a budget it falls under has no room for it.
+public enum LlmOnLimit {
+  /// Refuse the call (`LlmBudgetExceeded`). The default.
+  Stop,
+  /// Try a cheaper model the router admits for what is left; refuse when there is none.
+  StepDown,
+}

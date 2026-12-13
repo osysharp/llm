@@ -1,0 +1,6 @@
+namespace Osysharp.Llm;
+
+/// The model answered, and the answer was not a document of the shape asked for — after one repair.
+/// Deliberately NOT a refusal an outside caller is told: it is a fault, and its message quotes the model's own
+/// words — which belong in the app's log, not in an answer to whoever called.
+public class LlmAnswerUnreadable : Exception { }

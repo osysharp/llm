@@ -1,0 +1,11 @@
+namespace Osysharp.Llm;
+
+/// How a scripted stream ends (`ScriptedModel.StreamEnding`).
+public enum ScriptedEnding {
+  /// With its closing event and the script's counts, as a provider's stream does.
+  Closed,
+  /// Without it, after the answer: the connection dropped, and no usage came.
+  Unclosed,
+  /// Failing part-way: the answer's events, then the provider's failure (`ExternalServiceException`).
+  Broken,
+}

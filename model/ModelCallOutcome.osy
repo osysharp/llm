@@ -1,0 +1,16 @@
+namespace Osysharp.Llm;
+
+/// How one attempt ended.
+public enum ModelCallOutcome {
+  /// The provider answered, and this is what it used.
+  Served,
+  /// The provider failed or refused; the call moved to the next candidate, or failed with this one.
+  Failed,
+  /// A budget had no room for it, or it could cost more than the call may spend. Nothing was sent.
+  OverBudget,
+  /// The model was already serving as many calls as it allows. Nothing was sent.
+  Busy,
+  /// The organisation's policy refused it — a model outside its list, or past its monthly token ceiling (ORGPOL
+  /// OP-FP2). Nothing was sent.
+  Refused,
+}

@@ -1,0 +1,15 @@
+namespace Osysharp.Llm;
+
+/// A limit the calling code puts on the calls it makes for one scope — see `LlmCall.Limits`.
+///
+///     new LlmLimit { Scope = "task:" + task.Id, LimitMicros = 500000 }        // half a dollar for this piece of work
+public class LlmLimit {
+  /// What is limited: a kind and a subject, `task:8f1c…`, `agent:Screener`. The calls are charged to it too.
+  public string Scope = "";
+  /// The period the limit is for. `Total` never starts over — the usual one for a piece of work.
+  public LlmBudgetWindow Window = LlmBudgetWindow.Total;
+  /// The most the calls carrying this limit may spend on the scope in one period, in millionths of a US dollar.
+  public long LimitMicros = 0;
+  /// What a call does when the limit has no room: stop, or step down to a cheaper model.
+  public LlmOnLimit OnLimit = LlmOnLimit.Stop;
+}

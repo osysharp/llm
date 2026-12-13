@@ -1,0 +1,44 @@
+namespace Osysharp.Llm;
+
+/// What the calls that carried a limit of their own for one scope (`LlmCall.Limits`) have spent against it, in one
+/// period. The limit itself is not here: it is whatever each call says, so nothing stored can raise it.
+///
+/// Written only by the call path.
+[Unique(Scope, Window, Period)]
+public entity LlmAllowance {
+  /// The scope as it is recorded on the meter — `task:8f1c…`.
+  [Required, Immutable, MaxLength(300)] string Scope;
+  [Immutable] LlmBudgetWindow Window = LlmBudgetWindow.Total;
+  [Immutable] DateOnly Period;
+  /// Spent so far, in millionths of a dollar — settled calls only.
+  long SpentMicros = 0;
+  int Calls = 0;
+
+  security {
+    // Read by whoever reads or manages model spend; past that by the reservation and settlement that keep it, and by
+    // `SpentAgainst`, which answers what one scope's limit has spent — a figure, never a row — to the code that holds
+    // work to that limit as its caller (what a piece of work has left for what it hands on).
+    allow read when ManagesModelSpend || ReadsModelUsage;
+    allow read via LlmHold.Acquire, LlmSpend.Settle, SpentAgainst;
+    allow create, update when UsesModels;
+    deny create except via LlmHold.Acquire;
+    deny update SpentMicros, Calls except via LlmSpend.Settle;
+    allow delete when ManagesModelSpend;
+  }
+
+  /// What the calls that carried a limit for `scope` have spent against it this `window`, in US dollars — settled calls
+  /// only. `SpentAgainst("task:" + task.Id)` is what a piece of work has used of its own limit.
+  ///
+  /// It answers whoever may call a model or reads or manages the spend, as the caller — the code that holds work to a
+  /// limit asks it as the person the work is for — while that caller reads no row of the count (`LlmAllowance` names it
+  /// in `allow read via`). Anybody else is told 0.
+  public static decimal SpentAgainst(string scope, LlmBudgetWindow window = LlmBudgetWindow.Total) {
+    if (!(UsesModels || ManagesModelSpend || ReadsModelUsage)) { return 0m; }
+    var line = LlmBudget.ScopeLine(scope);
+    var period = LlmBudget.PeriodOf(window, DateTime.UtcNow);
+    // Summed where it is stored, never read as a row: a call settles in a unit of work of its own, and a row this
+    // unit of work had already read would go on answering the figure from before the call.
+    var micros = LlmAllowance.Where(a => a.Scope == line && a.Window == window && a.Period == period).Sum(a => a.SpentMicros);
+    return micros / 1000000m;
+  }
+}

@@ -1,0 +1,7 @@
+namespace Osysharp.Llm;
+
+/// One budget a call falls under, with the subject it is counted for.
+class LlmBudgetFor {
+  public LlmBudget Budget;
+  public string Subject = "";
+}

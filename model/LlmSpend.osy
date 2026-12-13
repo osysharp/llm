@@ -1,0 +1,148 @@
+namespace Osysharp.Llm;
+
+/// What one subject has spent against one budget in one period — the app's own calls and the calls made somewhere else
+/// and recorded on its meter (`OutsideModelCall.Record`), which count the same; `OutsideMicros` is how much of it was those.
+///
+/// Written only by the call path and `OutsideModelCall.Record`, both through `Settle`.
+[Unique(Budget, Subject, Period)]
+public entity LlmSpend {
+  [Required, Immutable] LlmBudget Budget;
+  [Immutable, MaxLength(200)] string Subject = "";
+  /// The day the period began (UTC): the day itself, the first of the month, or 2000-01-01 for `Total`.
+  [Immutable] DateOnly Period;
+  /// Spent so far, in millionths of a dollar — settled calls only. Moved only by `+=` in `Settle`, which is
+  /// one statement relative to the stored row, so two settles each add their share (osy docs entity-atomic-updates).
+  long SpentMicros = 0;
+  int Calls = 0;
+  int Refused = 0;
+  /// Of `SpentMicros`, what calls made somewhere else cost — counted after they ran, never held for.
+  long OutsideMicros = 0;
+  /// The warning for this period has been raised.
+  bool Warned = false;
+
+  security {
+    // SECURITY-INVARIANT(a-kits-bookkeeping-is-read-only-by-its-own-functions): read by whoever reads or manages model
+    // spend, and past that only by the kit's own functions that keep it (`allow read via`) — never by every caller who
+    // may call a model. Failure mode: any signed-in caller reads another person's spend. Guarded by tests/budgets.test.osy
+    // `a_caller_reads_nobodys_bookkeeping_and_a_reservation_still_counts_it`.
+    allow read when ManagesModelSpend || ReadsModelUsage;
+    allow read via LlmHold.Acquire, NoteBudgetRefusal, Settle;
+    allow create, update when UsesModels;
+    deny create except via LlmHold.Acquire, NoteBudgetRefusal, Settle;
+    deny update SpentMicros, Calls, Warned, OutsideMicros except via Settle;
+    deny update Refused except via NoteBudgetRefusal;
+    allow delete when ManagesModelSpend;
+    deny delete except via LlmBudget.Withdraw, ModelCall.ForgetRequester;
+  }
+
+  /// What `subject` has spent in `scope` this `window`, in US dollars — settled calls only, and the calls made somewhere
+  /// else that were recorded on the meter. 0 when nothing was counted: spend is counted from the moment a budget covers it.
+  public static decimal SpentIn(string scope, string subject, LlmBudgetWindow window) {
+    var period = LlmBudget.PeriodOf(window, DateTime.UtcNow);
+    decimal micros = 0;
+    foreach (var s in LlmSpend.Where(s => s.Budget.Scope == scope && s.Subject == subject && s.Budget.Window == window && s.Period == period).ToList()) {
+      micros = micros + s.SpentMicros;
+    }
+    return micros / 1000000m;
+  }
+
+  /// Of what `SpentIn` answers, how much was calls made somewhere else (`OutsideModelCall.Record`), in US dollars.
+  public static decimal SpentFromOutsideIn(string scope, string subject, LlmBudgetWindow window) {
+    var period = LlmBudget.PeriodOf(window, DateTime.UtcNow);
+    decimal micros = 0;
+    foreach (var s in LlmSpend.Where(s => s.Budget.Scope == scope && s.Subject == subject && s.Budget.Window == window && s.Period == period).ToList()) {
+      micros = micros + s.OutsideMicros;
+    }
+    return micros / 1000000m;
+  }
+
+  /// Millionths of a dollar as dollars, to the cent or — below a cent — to four places.
+  public static string Dollars(long micros) {
+    var d = micros / 1000000m;
+    return micros != 0 && micros < 10000 ? d.ToString("0.0000") : d.ToString("0.00");
+  }
+
+  /// Count one refusal against a budget's period, and tell whoever listens that it is spent.
+  [Server, Authorize(UsesModels), CommitsAlone]
+  internal static void NoteBudgetRefusal(Guid budgetId, string subject, DateOnly period) {
+    var budget = LlmBudget.FirstOrDefault(b => b.Id == budgetId);
+    if (budget == null) { return; }
+    LlmTurnstile.Pass();
+    var spend = LlmSpend.FirstOrDefault(s => s.Budget == budget && s.Subject == subject && s.Period == period);
+    if (spend == null) { spend = new LlmSpend { Budget = budget, Subject = subject, Period = period }; }
+    spend.Refused = spend.Refused + 1;
+    Raise(new LlmBudgetSpent { Scope = budget.Scope, Subject = subject, Window = budget.Window, LimitMicros = budget.LimitMicros });
+  }
+
+  /// ⭐ SETTLE ONE CALL: release what was held for it and count what it actually cost — against the same budgets, in
+  /// one commit of its own. A failed call settles at 0.
+  ///
+  /// A call made somewhere else (`outsideScopes`, recorded by `OutsideModelCall.Record`) settles here too, with nothing
+  /// held: what it cost is counted against every budget its scopes fall under — the budgets an ordinary call with those
+  /// scopes would reserve against — in the period it RAN in (`ranAt`), whether or not there was room, because it has
+  /// already happened. Over is over, whatever the source: the next ordinary call finds no room and is refused.
+  /// Answers, for such a call, the sentence naming each budget it took past its limit ("" when none).
+  ///
+  /// A served call's `tokens` (ORGPOL OP-FP2) are counted in `LlmOrgUsage` — the count an organisation's `MonthlyTokens`
+  /// ceiling is judged against — in place of the `reservedTokens` its admission took there in `reservedIn`
+  /// (`LlmOrgUsage.Reserve`, OP-FP2b): the month moves by the difference. A call that sent nothing settles `tokens` 0 and
+  /// gives its reservation back. Only the kit's reserve/settle pair writes it.
+  [Server, Authorize(UsesModels), CommitsAlone]
+  internal static string Settle(Guid call, long micros, List<string>? outsideScopes = null, DateTime? ranAt = null, long tokens = 0,
+                                   long reservedTokens = 0, DateOnly? reservedIn = null) {
+    var outside = outsideScopes != null;
+    // A call made somewhere else held nothing: under no budget, there is nothing to count and nobody to wait for.
+    List<LlmBudgetFor> budgets = outside ? LlmBudget.CoveringScopes(outsideScopes!) : [];
+    if (outside && budgets.Count == 0) { return ""; }
+    LlmTurnstile.Pass();
+    long counted = tokens > 0 ? tokens : 0;
+    long reserved = reservedTokens > 0 ? reservedTokens : 0;
+    if (counted > 0 || reserved > 0) {
+      // Behind the turnstile, so two first calls of a month do not both make its row.
+      var month = reservedIn ?? LlmBudget.PeriodOf(LlmBudgetWindow.Month, DateTime.UtcNow);
+      var usage = LlmOrgUsage.FirstOrDefault(u => u.Month == month);
+      if (usage == null) { usage = new LlmOrgUsage { Month = month }; }
+      if (counted != reserved) { usage.Tokens += counted - reserved; }
+      if (counted > 0) { usage.Calls += 1; }
+    }
+    List<LlmSpend> spends = [];
+    foreach (var hold in LlmHold.Where(h => h.Call == call).ToList()) {
+      if (hold.Spend != null) { spends.Add(hold.Spend!); }
+      var allowance = hold.Allowance;
+      if (allowance != null) {
+        allowance.SpentMicros += micros;
+        allowance.Calls += 1;
+      }
+      hold.Delete();
+    }
+    if (outside) {
+      var at = ranAt ?? DateTime.UtcNow;
+      foreach (var b in budgets) {
+        var period = LlmBudget.PeriodOf(b.Budget.Window, at);
+        var found = LlmSpend.FirstOrDefault(s => s.Budget == b.Budget && s.Subject == b.Subject && s.Period == period);
+        spends.Add(found ?? new LlmSpend { Budget = b.Budget, Subject = b.Subject, Period = period });
+      }
+    }
+    var over = "";
+    foreach (var spend in spends) {
+      var budget = spend.Budget;
+      spend.SpentMicros += micros;
+      spend.Calls += 1;
+      if (outside) { spend.OutsideMicros += micros; }
+      if (!spend.Warned && budget.WarnAt > 0 && spend.SpentMicros >= budget.LimitMicros * budget.WarnAt) {
+        spend.Warned = true;
+        Raise(new LlmBudgetNearlySpent {
+          Scope = budget.Scope, Subject = spend.Subject, Window = budget.Window,
+          SpentMicros = spend.SpentMicros, LimitMicros = budget.LimitMicros,
+        });
+      }
+      if (outside && spend.SpentMicros > budget.LimitMicros) {
+        var whose = spend.Subject == "" ? $"the {budget.Scope} budget" : $"the {budget.Scope} budget for {spend.Subject}";
+        var per = budget.Window == LlmBudgetWindow.Day ? " for " + spend.Period.ToString("yyyy-MM-dd")
+          : budget.Window == LlmBudgetWindow.Month ? " for the month from " + spend.Period.ToString("yyyy-MM-dd") : "";
+        over = over + (over == "" ? "" : " ") + $"It took {whose}{per} past its limit (${Dollars(budget.LimitMicros)}): counted all the same, as it had already been made.";
+      }
+    }
+    return over;
+  }
+}

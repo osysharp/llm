@@ -1,0 +1,4 @@
+namespace Osysharp.Llm;
+
+/// The app's routing admits no model for this call — or the call asked for one it does not admit.
+public class LlmRouteDenied : LlmRefused { }

@@ -1,0 +1,20 @@
+namespace Osysharp.Llm;
+
+/// A typed decision: the value, and how sure the model is of it.
+public class Decision<T> {
+  /// What was decided.
+  public T Value;
+  /// How sure the model is, 0 to 1.
+  public decimal Confidence = 0;
+  /// Whether `Confidence` is calibrated (a model built for decisions) or the model's own estimate of itself (a chat
+  /// model asked to decide). Compare an uncalibrated one only with others from the same model.
+  public bool Calibrated = false;
+  /// The alternatives the model weighed, most likely first, when it reports them — each as JSON of the decided type.
+  public List<LlmDecisionChoice> Alternatives = [];
+  /// The model that decided, by the app's name, and what the decision cost in millionths of a US dollar.
+  public string Model = "";
+  public long CostMicros = 0;
+
+  /// Sure enough to act on without a person: `Confidence` is at least `threshold`.
+  public bool IsAtLeast(decimal threshold) { return Confidence >= threshold; }
+}

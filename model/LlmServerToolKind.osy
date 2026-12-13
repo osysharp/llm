@@ -1,0 +1,9 @@
+namespace Osysharp.Llm;
+
+/// Which of the provider's own tools a request offers the model.
+public enum LlmServerToolKind {
+  /// Search the web. The model reads the results, and its text cites them.
+  WebSearch,
+  /// Read a page whose address is already in the conversation.
+  WebFetch,
+}

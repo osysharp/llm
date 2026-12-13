@@ -1,0 +1,11 @@
+namespace Osysharp.Llm;
+
+/// A budget the call falls under has no room for it.
+public class LlmBudgetExceeded : LlmRefused {
+  /// Which budget: its scope ("app", "requester", "task"…), the subject within it, and its window.
+  public string Scope = "";
+  public string Subject = "";
+  public LlmBudgetWindow Window = LlmBudgetWindow.Day;
+  /// What is left of it, in millionths of a dollar.
+  public long LeftMicros = 0;
+}

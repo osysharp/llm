@@ -1,0 +1,4 @@
+namespace Osysharp.Llm;
+
+/// Every candidate was already serving as many calls as it allows.
+public class LlmBusy : LlmRefused { }

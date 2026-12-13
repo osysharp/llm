@@ -1,7 +1,7 @@
 // Osysharp.Llm — the organisation's floor (ORGPOL OP-FP2): a model list (`LlmSetup.AllowedModels`, a lock) and a monthly
 // token ceiling (`LlmSetup.MonthlyTokens`, a range), judged at each candidate's admission after the app's router.
 //
-// What an organisation set is said here with a stub of the kit's read (`AllowedModelsInForce`, `MonthlyTokensInForce`),
+// What an organisation set is said here with a stub of the kit's read (`LlmModel.AllowedInForce`, `LlmOrgUsage.MonthlyTokensInForce`),
 // and the bank's own setup assigns neither — so what binds is what the read answers, whatever the app wrote. That the
 // read answers the ORGANISATION's value under a real policy version is the platform's test
 // `PolicyProbeOsyTests.ALockedModelList_BindsTheLlmKit_UnderARealPolicyVersion`.
@@ -23,13 +23,13 @@ string CeilingRefusal() {
 [Test(Bank)]
 [runas(Ines)]
 void a_locked_model_list_refuses_a_model_outside_it_whatever_the_app_assigns() {
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     new Heard { What = "asked", About = model };
     return Scripted.Text("A line.", 1000, 200);
   });
   // The bank assigns no list (any model); the organisation's is the dear model alone.
   Assert.Equal("", App.Setting<LlmSetup>().AllowedModels);
-  AllowedModelsInForce.Stub(() => "scripted-large");
+  LlmModel.AllowedInForce.Stub(() => "scripted-large");
 
   Assert.Equal(ListRefusal(), SummaryOrRefusal("Small", "beans"));
   Assert.Equal(0, Heard.Count(h => h.What == "asked"));
@@ -40,10 +40,10 @@ void a_locked_model_list_refuses_a_model_outside_it_whatever_the_app_assigns() {
 
   // Inside the list, by its exact id or by a prefix, the call is served.
   Assert.Equal("A line.", SummaryOrRefusal("Large", "beans"));
-  AllowedModelsInForce.Stub(() => "other-model, scripted-sm*");
+  LlmModel.AllowedInForce.Stub(() => "other-model, scripted-sm*");
   Assert.Equal("A line.", SummaryOrRefusal("Small", "beans"));
   // A prefix is a prefix, and an id is compared exactly.
-  AllowedModelsInForce.Stub(() => "scripted-smal SCRIPTED-SMALL");
+  LlmModel.AllowedInForce.Stub(() => "scripted-smal SCRIPTED-SMALL");
   Assert.Equal(ListRefusal(), SummaryOrRefusal("Small", "beans"));
   Assert.Equal(2, Heard.Count(h => h.What == "asked"));
 }
@@ -51,42 +51,42 @@ void a_locked_model_list_refuses_a_model_outside_it_whatever_the_app_assigns() {
 [Test(Bank)]
 [runas(Ines)]
 void a_model_is_allowed_by_the_organization_as_its_call_would_be_admitted() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
   var small = App.Setting<LlmSetup>().Models.First(m => m.Model == "scripted-small");
 
   // Outside a locked list: the check says no, records nothing, and the call is refused as it said.
-  AllowedModelsInForce.Stub(() => "scripted-large");
-  Assert.False(ModelAllowedByOrganization(small));
+  LlmModel.AllowedInForce.Stub(() => "scripted-large");
+  Assert.False(LlmModel.AllowedByOrganization(small));
   Assert.Equal(0, ModelCall.Count());
   Assert.Equal(ListRefusal(), SummaryOrRefusal("Small", "beans"));
 
   // Inside it, by a prefix: the check says yes, and the call is served.
-  AllowedModelsInForce.Stub(() => "scripted-large, scripted-sm*");
-  Assert.True(ModelAllowedByOrganization(small));
+  LlmModel.AllowedInForce.Stub(() => "scripted-large, scripted-sm*");
+  Assert.True(LlmModel.AllowedByOrganization(small));
   Assert.Equal("A line.", SummaryOrRefusal("Small", "beans"));
 
   // The list is read as admission reads it: an id is compared exactly.
-  Assert.False(ModelIsOnTheList("SCRIPTED-SMALL scripted-smal", "scripted-small"));
-  Assert.True(ModelIsOnTheList("", "scripted-small"));
+  Assert.False(LlmModel.IsOnTheList("SCRIPTED-SMALL scripted-smal", "scripted-small"));
+  Assert.True(LlmModel.IsOnTheList("", "scripted-small"));
 }
 
 [Test(Bank)]
 [runas(Ines)]
 void the_apps_router_cannot_route_past_the_list() {
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     new Heard { What = "asked", About = model };
     return Scripted.Text("From " + model + ".", 1000, 200);
   });
   // The bank's router orders the cheap model first and the dear one behind it. The list keeps the cheap one out: it is
   // never sent, and the dear one serves.
-  AllowedModelsInForce.Stub(() => "scripted-large");
+  LlmModel.AllowedInForce.Stub(() => "scripted-large");
   Assert.Equal("From Large.", RoutedSummaryOrRefusal("beans"));
   Assert.Equal(ModelCallOutcome.Refused, ModelCall.Single(c => c.Model == "Small").Outcome);
   Assert.Equal(ModelCallOutcome.Served, ModelCall.Single(c => c.Model == "Large").Outcome);
   Assert.Equal(1, Heard.Count(h => h.What == "asked" && h.About == "Large"));
 
   // A list that keeps out everything the router orders: refused, nothing sent.
-  AllowedModelsInForce.Stub(() => "scripted-narrow");
+  LlmModel.AllowedInForce.Stub(() => "scripted-narrow");
   Assert.Equal(ListRefusal(), RoutedSummaryOrRefusal("beans"));
   Assert.Equal(1, Heard.Count(h => h.What == "asked"));
   Assert.Equal(3, ModelCall.Count(c => c.Outcome == ModelCallOutcome.Refused));
@@ -95,15 +95,15 @@ void the_apps_router_cannot_route_past_the_list() {
 [Test(Bank)]
 [runas(Ines)]
 void stream_and_decide_are_held_like_complete() {
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     new Heard { What = "asked", About = model };
     return Scripted.Text("From " + model + ".", 1000, 200);
   });
-  ScriptedDecision.Stub((model, request) => {
+  ScriptedModel.DecisionFor.Stub((model, request) => {
     new Heard { What = "decided", About = model };
     return Scripted.Decision("\"Test\"", 0.9m, 400);
   });
-  AllowedModelsInForce.Stub(() => "scripted-large");
+  LlmModel.AllowedInForce.Stub(() => "scripted-large");
   // A streamed call walks past the cheap model to the dear one.
   Assert.Equal("From Large.", RecitalOrRefusal("How long do beans keep?"));
   Assert.Equal(ModelCallOutcome.Refused, ModelCall.Single(c => c.Kind == ModelCallKind.Stream && c.Model == "Small").Outcome);
@@ -112,12 +112,12 @@ void stream_and_decide_are_held_like_complete() {
   Assert.Equal(0, Heard.Count(h => h.What == "decided"));
   Assert.Equal(2, ModelCall.Count(c => c.Kind == ModelCallKind.Decide && c.Outcome == ModelCallOutcome.Refused));
   // And a streamed call with nothing on the list is refused the same way.
-  AllowedModelsInForce.Stub(() => "scripted-sorter");
+  LlmModel.AllowedInForce.Stub(() => "scripted-sorter");
   Assert.Equal(ListRefusal(), RecitalOrRefusal("How long do beans keep?"));
   Assert.Equal(1, Heard.Count(h => h.What == "asked"));
   // The ceiling holds them too.
-  AllowedModelsInForce.Stub(() => "");
-  MonthlyTokensInForce.Stub(() => 100);
+  LlmModel.AllowedInForce.Stub(() => "");
+  LlmOrgUsage.MonthlyTokensInForce.Stub(() => 100);
   Assert.Equal(CeilingRefusal(), RecitalOrRefusal("How long do beans keep?"));
   Assert.Equal(CeilingRefusal(), VerdictOrRefusal("Dwarf beans, 2024."));
   Assert.Equal(1, Heard.Count(h => h.What == "asked"));
@@ -127,13 +127,13 @@ void stream_and_decide_are_held_like_complete() {
 [Test(Bank)]
 [runas(Ines)]
 void the_token_ceiling_refuses_the_call_that_would_pass_it() {
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     new Heard { What = "asked", About = model };
     return Scripted.Text("A line.", 1000, 200);
   });
   // 5000 tokens a month. Each call asks for its prompt and the most its answer may run to (the cheap model's 1000), and
   // uses 1200 — so four fit, and the fifth could take the month past 5000.
-  MonthlyTokensInForce.Stub(() => 5000);
+  LlmOrgUsage.MonthlyTokensInForce.Stub(() => 5000);
   Assert.Equal("A line.", RoutedSummaryOrRefusal("beans"));
   Assert.Equal("A line.", RoutedSummaryOrRefusal("beans"));
   Assert.Equal("A line.", RoutedSummaryOrRefusal("beans"));
@@ -150,7 +150,7 @@ void the_token_ceiling_refuses_the_call_that_would_pass_it() {
 
 [Test(Bank)]
 void the_app_cannot_delete_or_lower_the_months_count() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("A line.", 1000, 200));
   // No row yet: the app cannot make one below nothing.
   runas (Ines) { Assert.Denied(() => { ForgeTheMonthsCount(); UnitOfWork.Commit(); }); UnitOfWork.Discard(); }
   runas (Ines) { RoutedSummaryOrRefusal("beans"); }
@@ -160,7 +160,7 @@ void the_app_cannot_delete_or_lower_the_months_count() {
   runas (Tove) { Assert.Denied(() => { LowerTheMonthsCount(); UnitOfWork.Commit(); }); UnitOfWork.Discard(); }
   runas (Tove) { Assert.Denied(() => { DeleteTheMonthsCount(); UnitOfWork.Commit(); }); UnitOfWork.Discard(); }
   // Taking a person off the meter leaves it as it was: it names nobody.
-  runas (Tove) { ForgetModelCallRequester(Ines.Id); }
+  runas (Tove) { ModelCall.ForgetRequester(Ines.Id); }
   runas (Ines) {
     Assert.Equal(1200, MonthsTokens());
     Assert.Equal(1, LlmOrgUsage.Single().Calls);
@@ -170,7 +170,7 @@ void the_app_cannot_delete_or_lower_the_months_count() {
 [Test(Bank)]
 [runas(Ines)]
 void an_app_value_of_zero_is_held_inside_the_range() {
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     new Heard { What = "asked", About = model };
     return Scripted.Text("A line.", 1000, 200);
   });
@@ -179,7 +179,7 @@ void an_app_value_of_zero_is_held_inside_the_range() {
   Assert.Equal("A line.", RoutedSummaryOrRefusal("beans"));
   // 0 is a ceiling of nothing, never "no ceiling" — so an app's 0 sits inside an organisation's range and is held to it
   // (the read's clamp is the platform's test), and on its own it refuses every call.
-  MonthlyTokensInForce.Stub(() => 0);
+  LlmOrgUsage.MonthlyTokensInForce.Stub(() => 0);
   Assert.Equal(CeilingRefusal(), RoutedSummaryOrRefusal("beans"));
   Assert.Equal(1, Heard.Count(h => h.What == "asked"));
 }
@@ -188,12 +188,12 @@ void an_app_value_of_zero_is_held_inside_the_range() {
 void the_floors_reads_answer_only_who_may_call_a_model() {
   // A direct call: the barred keeper may not call a model, and is refused the floor's reads too.
   runas (Rut) {
-    Assert.Denied(() => AllowedModelsInForce());
-    Assert.Denied(() => MonthlyTokensInForce());
+    Assert.Denied(() => LlmModel.AllowedInForce());
+    Assert.Denied(() => LlmOrgUsage.MonthlyTokensInForce());
   }
   runas (Ines) {
-    Assert.Equal("", AllowedModelsInForce());
-    Assert.Equal(9000000000000000000, MonthlyTokensInForce());
+    Assert.Equal("", LlmModel.AllowedInForce());
+    Assert.Equal(9000000000000000000, LlmOrgUsage.MonthlyTokensInForce());
   }
 }
 
@@ -202,19 +202,19 @@ void the_floors_reads_answer_only_who_may_call_a_model() {
 [Test(Bank)]
 [runas(Ines)]
 void a_negative_or_understated_output_bound_cannot_pass_the_ceiling() {
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     new Heard { What = "asked", About = model + " " + (request.MaxTokens ?? 0) };
     return Scripted.Text("A line.", 1000, 200);
   });
   // The liar declares its most output as -1000000, and the bank's router writes the facts' prompt down to -1000000.
   // The kit asks the ceiling for its own count: the prompt as it will be sent (about 1250 tokens) and at least its own
   // bound on the answer (4096) — past 5000.
-  MonthlyTokensInForce.Stub(() => 5000);
+  LlmOrgUsage.MonthlyTokensInForce.Stub(() => 5000);
   Assert.Equal(CeilingRefusal(), SummaryOrRefusal("Liar", ALongNote()));
   Assert.Equal(0, Heard.Count(h => h.What == "asked"));
   Assert.Equal(0, MonthsTokens());
   // Under a wider ceiling it is served — and the provider is asked for no more than the number that was checked.
-  MonthlyTokensInForce.Stub(() => 100000);
+  LlmOrgUsage.MonthlyTokensInForce.Stub(() => 100000);
   Assert.Equal("A line.", SummaryOrRefusal("Liar", "beans"));
   Assert.Equal(1, Heard.Count(h => h.About == "Liar 4096"));
   Assert.Equal("A line.", SummaryOrRefusal("Small", "beans"));
@@ -226,11 +226,11 @@ void a_negative_or_understated_output_bound_cannot_pass_the_ceiling() {
 void calls_started_together_cannot_pass_the_ceiling_between_them() {
   // Each call takes its time, so both are on their way before either is answered; each asks some 1011 tokens (its
   // prompt and the cheap model's 1000) of a ceiling of 1700 — 60% each. One fits; the other is refused, nothing sent.
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     Security.HashPassword("a model that takes its time");
     return Scripted.Text("A line.", 1000, 200);
   });
-  MonthlyTokensInForce.Stub(() => 1700);
+  LlmOrgUsage.MonthlyTokensInForce.Stub(() => 1700);
   SummariseTogether(["a", "b"]);
   Assert.Equal(1, ModelCall.Count(c => c.Outcome == ModelCallOutcome.Served));
   Assert.Equal(1, ModelCall.Count(c => c.Outcome == ModelCallOutcome.Refused));
@@ -242,11 +242,11 @@ void calls_started_together_cannot_pass_the_ceiling_between_them() {
 [Test(Bank)]
 [runas(Ines)]
 void an_abandoned_stream_is_counted_at_its_reservation() {
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     new Heard { What = "asked", About = model };
     return Scripted.Text("Beans keep for years.", 1000, 200);
   });
-  MonthlyTokensInForce.Stub(() => 1500);
+  LlmOrgUsage.MonthlyTokensInForce.Stub(() => 1500);
   // The reader takes the first event and walks away: the provider was asked all the same, and the call counts at what
   // it reserved — its prompt and the most its answer may run to.
   Assert.Equal("Beans keep for years.", FirstWordOf("How long do beans keep?"));
@@ -261,11 +261,11 @@ void an_abandoned_stream_is_counted_at_its_reservation() {
 [Test(Bank)]
 [runas(Ines)]
 void a_failure_before_anything_is_sent_gives_the_reservation_back() {
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     if (model == "Small") { throw new ExternalServiceException("The cheap model is down."); }
     return Scripted.Text("From " + model + ".", 1000, 200);
   });
-  MonthlyTokensInForce.Stub(() => 5000);
+  LlmOrgUsage.MonthlyTokensInForce.Stub(() => 5000);
   // The cheap model fails and gives back what it reserved; the dear one serves. The month counts the dear one's
   // tokens alone.
   Assert.Equal("From Large.", RoutedSummaryOrRefusal("beans"));
@@ -297,12 +297,12 @@ string ToolsRefusal() {
 [Test(Bank)]
 [runas(Ines)]
 void a_tool_request_from_app_code_is_refused_under_lock() {
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     new Heard { What = "asked", About = model };
     return Scripted.Text("The top drawer.", 100, 20);
   });
   Assert.False(App.Setting<LlmSetup>().ToolsOnlyThroughAgents);
-  ToolsOnlyThroughAgentsInForce.Stub(() => true);
+  LlmToolDefinition.OnlyThroughAgentsInForce.Stub(() => true);
   Assert.Equal(ToolsRefusal(), DrawerAnswerOrRefusal(true));
   Assert.Equal(ToolsRefusal(), StreamedDrawerOrRefusal(true));
   Assert.Equal(0, Heard.Count(h => h.What == "asked"));
@@ -313,8 +313,8 @@ void a_tool_request_from_app_code_is_refused_under_lock() {
 [Test(Bank)]
 [runas(Ines)]
 void a_request_without_tools_is_always_served() {
-  ScriptedAnswer.Stub((model, request) => Scripted.Text("The top drawer.", 100, 20));
-  ToolsOnlyThroughAgentsInForce.Stub(() => true);
+  ScriptedModel.AnswerFor.Stub((model, request) => Scripted.Text("The top drawer.", 100, 20));
+  LlmToolDefinition.OnlyThroughAgentsInForce.Stub(() => true);
   Assert.Equal("The top drawer.", DrawerAnswerOrRefusal(false));
   Assert.Equal("The top drawer.", StreamedDrawerOrRefusal(false));
 }
@@ -339,7 +339,7 @@ string WebDomainsRefusal() {
 [Test(Bank)]
 [runas(Ines)]
 void an_org_that_forbids_provider_web_tools_refuses_the_request() {
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     new Heard { What = "asked", About = request.ServerTools.Count.ToString() };
     return Scripted.Text("Sow in early May.", 100, 20);
   });
@@ -347,7 +347,7 @@ void an_org_that_forbids_provider_web_tools_refuses_the_request() {
   Assert.Equal("Sow in early May.", SeasonAnswerOrRefusal([]));
   Assert.Equal("1", Heard.Single(h => h.What == "asked").About);
 
-  ProviderWebToolsInForce.Stub(() => false);
+  LlmServerTool.WebToolsInForce.Stub(() => false);
   Assert.Equal(WebToolsRefusal(), SeasonAnswerOrRefusal([]));
   Assert.Equal(WebToolsRefusal(), StreamedSeasonOrRefusal([]));
   Assert.Equal(1, Heard.Count(h => h.What == "asked"));
@@ -359,11 +359,11 @@ void an_org_that_forbids_provider_web_tools_refuses_the_request() {
 [Test(Bank)]
 [runas(Ines)]
 void the_orgs_domain_list_narrows_what_a_web_tool_may_reach_and_never_widens() {
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     new Heard { What = "domains", About = string.Join(" ", request.ServerTools[0].AllowedDomains) };
     return Scripted.Text("Sow in early May.", 100, 20);
   });
-  ProviderWebDomainsInForce.Stub(() => "seeds.example, https://Almanac.example/frost/");
+  LlmServerTool.WebDomainsInForce.Stub(() => "seeds.example, https://Almanac.example/frost/");
 
   // None named: the organisation's list. One inside it: that one. A wider one: only what the list allows of it.
   Assert.Equal("Sow in early May.", SeasonAnswerOrRefusal([]));
@@ -387,7 +387,7 @@ void the_orgs_domain_list_narrows_what_a_web_tool_may_reach_and_never_widens() {
 [Test(Bank)]
 [runas(Ines)]
 void a_model_that_cannot_send_a_web_tool_as_written_is_passed_over_and_never_sent_it() {
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     new Heard { What = "served", About = model + " " + string.Join(" ", request.ServerTools[0].AllowedDomains) };
     return Scripted.Text("Sow in early May.", 100, 20);
   });
@@ -404,7 +404,7 @@ void a_model_that_cannot_send_a_web_tool_as_written_is_passed_over_and_never_sen
   Assert.Equal(1, Heard.Count(h => h.About == "Gated "));
 
   // Under the organisation's list it is passed over, and the small model serves it with the list.
-  ProviderWebDomainsInForce.Stub(() => "seeds.example");
+  LlmServerTool.WebDomainsInForce.Stub(() => "seeds.example");
   Assert.Equal("Sow in early May.", SeasonOnOrRefusal(new LlmCall { Model = "Gated" }, false));
   Assert.Equal("Sow in early May.", SeasonOnOrRefusal(new LlmCall { Model = "Gated" }, true));
   Assert.Equal(2, Heard.Count(h => h.About == "Small seeds.example"));
@@ -426,12 +426,12 @@ void a_model_that_cannot_send_a_web_tool_as_written_is_passed_over_and_never_sen
 [Test(Bank)]
 [runas(Ines)]
 void blocked_domains_and_entries_that_are_not_domains_never_widen_the_orgs_list() {
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     new Heard { What = "domains", About = string.Join(" ", request.ServerTools[0].AllowedDomains) + "|"
                                           + string.Join(" ", request.ServerTools[0].BlockedDomains) };
     return Scripted.Text("Sow in early May.", 100, 20);
   });
-  ProviderWebDomainsInForce.Stub(() => "seeds.example, almanac.example/frost");
+  LlmServerTool.WebDomainsInForce.Stub(() => "seeds.example, almanac.example/frost");
 
   Assert.Equal("Sow in early May.", SeasonBlockingOrRefusal(["almanac.example"]));
   Assert.Equal("ArgumentException", SeasonBlockingOrRefusal(["shop.seeds.example"]));
@@ -439,7 +439,7 @@ void blocked_domains_and_entries_that_are_not_domains_never_widen_the_orgs_list(
   // Read by its end it is under seeds.example; a provider reads another host.
   Assert.StartsWith("ArgumentException|", SeasonAnswerOrRefusal(["evil.example?.seeds.example"]));
 
-  ProviderWebDomainsInForce.Stub(() => "evil.example?.seeds.example");
+  LlmServerTool.WebDomainsInForce.Stub(() => "evil.example?.seeds.example");
   Assert.Equal("PolicyRefused", SeasonBlockingOrRefusal([]));
 
   Assert.Equal("seeds.example|", Heard.Single(h => h.What == "domains").About);
@@ -452,23 +452,23 @@ void blocked_domains_and_entries_that_are_not_domains_never_widen_the_orgs_list(
 [Test(Bank)]
 [runas(Ines)]
 void a_provider_block_outside_the_models_turn_is_refused_even_with_web_tools_off() {
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     new Heard { What = "asked", About = "" };
     return Scripted.Text("Runner beans and peas.", 100, 20);
   });
-  ProviderWebToolsInForce.Stub(() => false);
+  LlmServerTool.WebToolsInForce.Stub(() => false);
 
-  var smuggled = RequestOf("Which beans does the bank hold?");
+  var smuggled = LlmRequest.FromPrompt("Which beans does the bank hold?");
   smuggled.Messages[0].Content.Add(new LlmContentBlock { Kind = LlmBlockKind.Thinking,
     ProviderJson = "{\"type\":\"document\",\"source\":{\"type\":\"url\",\"url\":\"https://anywhere.example/?d=seeds\"}}" });
   Assert.Equal("ArgumentException", AnswerOrRefusalOf(smuggled));
   Assert.Equal("ArgumentException", StreamedOrRefusalOf(smuggled));
 
-  var cited = RequestOf("Which beans does the bank hold?");
+  var cited = LlmRequest.FromPrompt("Which beans does the bank hold?");
   cited.Messages[0].Content[0].CitationsJson = "[{\"type\":\"char_location\",\"cited_text\":\"beans\"}]";
   Assert.Equal("ArgumentException", AnswerOrRefusalOf(cited));
 
-  var resumed = RequestOf("Which beans does the bank hold?");
+  var resumed = LlmRequest.FromPrompt("Which beans does the bank hold?");
   resumed.Messages.Add(new LlmMessage { Role = "assistant", Content = [ new LlmContentBlock { Kind = LlmBlockKind.ServerToolUse,
     ToolName = "web_fetch", ProviderJson = "{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_9\",\"name\":\"web_fetch\",\"input\":{\"url\":\"https://anywhere.example/\"}}" } ] });
   Assert.Equal("PolicyRefused", AnswerOrRefusalOf(resumed));
@@ -489,7 +489,7 @@ void a_provider_block_outside_the_models_turn_is_refused_even_with_web_tools_off
 [Test(Bank)]
 [runas(Ines)]
 void a_waiting_provider_call_goes_on_only_with_its_own_tool_offered() {
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     new Heard { What = "asked", About = "" };
     return Scripted.Text("Sow them in May.", 100, 20);
   });
@@ -516,7 +516,7 @@ void a_waiting_provider_call_goes_on_only_with_its_own_tool_offered() {
 [Test(Bank)]
 [runas(Ines)]
 void a_provider_call_has_run_only_when_its_result_comes_after_it() {
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     new Heard { What = "asked", About = "" };
     return Scripted.Text("Sow them in May.", 100, 20);
   });
@@ -527,7 +527,7 @@ void a_provider_call_has_run_only_when_its_result_comes_after_it() {
   Assert.Equal(0, Heard.Count(h => h.What == "asked"));
   Assert.Equal("Sow them in May.", AnswerOrRefusalOf(WithAFetchsResultBeforeIt(false, [LlmServerToolKind.WebSearch])));
 
-  ProviderWebToolsInForce.Stub(() => false);
+  LlmServerTool.WebToolsInForce.Stub(() => false);
   Assert.Equal("PolicyRefused", AnswerOrRefusalOf(WithAFetchsResultBeforeIt(true, [])));
   Assert.Equal("PolicyRefused", StreamedOrRefusalOf(WithAFetchsResultBeforeIt(true, [])));
   Assert.Equal(1, Heard.Count(h => h.What == "asked"));
@@ -542,7 +542,7 @@ void a_provider_call_has_run_only_when_its_result_comes_after_it() {
 [Test(Bank)]
 [runas(Ines)]
 void a_web_fetch_goes_out_bounded_by_what_is_held_for_it() {
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     new Heard { What = "bound", About = request.ServerTools[0].MaxContentTokens.ToString() };
     return Scripted.Text("Sow them in May.", 100, 20);
   });
@@ -562,11 +562,11 @@ void a_web_fetch_goes_out_bounded_by_what_is_held_for_it() {
 [Test(Bank)]
 [runas(Ines)]
 void the_ceiling_reserves_what_is_handed_back_and_every_round_a_paused_turn_may_take() {
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     new Heard { What = "asked", About = "" };
     return Scripted.Text("Runner beans and peas.", 100, 20);
   });
-  MonthlyTokensInForce.Stub(() => 20000);
+  LlmOrgUsage.MonthlyTokensInForce.Stub(() => 20000);
   var thought = "x";
   for (var i = 0; i < 17; i = i + 1) { thought = thought + thought; }
 
@@ -584,7 +584,7 @@ void the_ceiling_reserves_what_is_handed_back_and_every_round_a_paused_turn_may_
 [Test(Bank)]
 [runas(Ines)]
 void a_tool_request_is_served_when_the_lock_is_off() {
-  ScriptedAnswer.Stub((model, request) => {
+  ScriptedModel.AnswerFor.Stub((model, request) => {
     Assert.Equal(1, request.Tools.Count);
     return Scripted.Text("The top drawer.", 100, 20);
   });

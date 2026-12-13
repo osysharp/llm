@@ -1,0 +1,11 @@
+namespace Osysharp.Llm;
+
+/// A piece of the system prompt, with how long it is reused (`LlmCacheStability`) — `Shared` unless said, as instructions
+/// are. A plain `LlmRequest.SystemPrompt` is one `Shared` piece.
+public class LlmSystemSegment {
+  public string Content = "";
+  public LlmCacheStability Stability = LlmCacheStability.Shared;
+  /// What the segment is called where a record names what a model was given — "Prompt in force", "Snapshot". Never sent:
+  /// a provider reads the content alone. "": it has no name of its own, and a record names it by its place.
+  public string Name = "";
+}

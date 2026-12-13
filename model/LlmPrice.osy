@@ -1,0 +1,31 @@
+namespace Osysharp.Llm;
+
+/// What a million tokens cost on one model, in US dollars. The meter multiplies these by the provider's own counts.
+public class LlmPrice {
+  /// A million tokens of prompt.
+  public decimal Input = 0;
+  /// A million tokens of answer.
+  public decimal Output = 0;
+  /// A million prompt tokens READ from the provider's cache — a fraction of `Input` on every provider that has one.
+  /// Null: `Input` times the model's read factor, as its provider declares it (`LlmModel.Caching()`) — 0.1 on most
+  /// models; `Input` for a provider that declares none.
+  public decimal? CacheRead;
+  /// A million prompt tokens WRITTEN to the cache for the provider's SHORT lifetime (Anthropic's five minutes, a round of
+  /// tools; OpenAI's 30 minutes). Null: `Input` times the provider's write factor for it (`LlmModel.Caching()`) — 1.25 on
+  /// Anthropic and on OpenAI's gpt-5.6 and later, 1 where writes cost nothing more; 1.25 for a provider that declares none,
+  /// so a write is never priced below what a provider may bill for it.
+  public decimal? CacheWrite;
+  /// A million prompt tokens written for the provider's LONG lifetime (Anthropic's hour: `Shared` and `Session` content).
+  /// Null: `Input` times the provider's factor for it — 2 on Anthropic; 2 for a provider that declares none.
+  public decimal? CacheWriteHour;
+  /// A THOUSAND uses of the provider's web search (`LlmServerToolKind.WebSearch`), in US dollars — beside the tokens
+  /// the results add to the prompt. 0: free.
+  public decimal WebSearch = 0;
+  /// A thousand uses of its web fetch (`LlmServerToolKind.WebFetch`), in US dollars. 0: free — the pages it reads are
+  /// priced as prompt tokens.
+  public decimal WebFetch = 0;
+  /// ⭐ THE MODEL'S INPUT WINDOW: the most tokens one request to it may hold, prompt and cache together — not a price, kept
+  /// with it as the price book keeps it (`ModelPrice.InputWindow`). 0: not declared here — its provider's
+  /// (`ILlmClient.InputWindowOf`). Read back with `ModelPrice.InputWindowOf(model)`.
+  public int InputWindow = 0;
+}

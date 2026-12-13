@@ -1,0 +1,26 @@
+namespace Osysharp.Llm;
+
+/// What a stream has shown so far, read off its events (`LlmStreamSeen.Saw`): the characters of answer it carried — text, a tool's
+/// arguments, a provider tool's call, the model's thinking, a citation — the characters of what the provider's own tools
+/// found (prompt, read by the model in the same turn), and the uses of those tools it began.
+class LlmStreamSeen {
+  public int AnswerChars = 0;
+  public int FoundChars = 0;
+  public int Searches = 0;
+  public int Fetches = 0;
+
+  /// Count one event of a stream into what it has shown.
+  internal static void Saw(LlmStreamSeen seen, LlmStreamEvent e) {
+    if (e.Kind == LlmStreamEventKind.TextDelta) { seen.AnswerChars = seen.AnswerChars + (e.Delta ?? "").Length; }
+    else if (e.Kind == LlmStreamEventKind.ToolInputDelta) { seen.AnswerChars = seen.AnswerChars + (e.InputDelta ?? "").Length; }
+    else if (e.Kind == LlmStreamEventKind.Citation) { seen.AnswerChars = seen.AnswerChars + (e.CitationJson ?? "").Length; }
+    else if (e.Kind == LlmStreamEventKind.ProviderBlock && e.Block != null) {
+      var b = e.Block!;
+      var made = (b.ProviderJson ?? "").Length;
+      if (b.Kind == LlmBlockKind.ServerToolResult) { seen.FoundChars = seen.FoundChars + made; }
+      else { seen.AnswerChars = seen.AnswerChars + made + (b.Text ?? "").Length; }
+      if (b.Kind == LlmBlockKind.ServerToolUse && b.ToolName == "web_search") { seen.Searches = seen.Searches + 1; }
+      if (b.Kind == LlmBlockKind.ServerToolUse && b.ToolName == "web_fetch") { seen.Fetches = seen.Fetches + 1; }
+    }
+  }
+}
